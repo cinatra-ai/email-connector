@@ -64,4 +64,24 @@ describe("email_send static handler — trusted actor resolution", () => {
     expect(opts.userId).toBeUndefined();
     expect(opts.orgId).toBeUndefined();
   });
+
+  it("a call without a sender passes exactly the message and routing it passed before (cinatra#4860)", async () => {
+    const captured: Captured[] = [];
+    registerEmailPrimitives(recordingServer(captured) as never, async () => ({ userId: "u-1", orgId: "o-1" }));
+    await captured[0].handler(baseInput, {});
+    expect(sendSpy.mock.calls).toHaveLength(1);
+    expect(sendSpy.mock.calls[0]).toStrictEqual([
+      {
+        to: ["x@y.com"],
+        subject: "s",
+        textBody: "b",
+        cc: undefined,
+        bcc: undefined,
+        replyTo: undefined,
+        fromName: undefined,
+        fromEmail: undefined,
+      },
+      { connectorId: undefined, senderIdentityId: undefined, userId: "u-1", orgId: "o-1" },
+    ]);
+  });
 });

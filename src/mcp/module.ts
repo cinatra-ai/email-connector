@@ -12,7 +12,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { sendEmailThroughSystem } from "../facade";
-import { EMAIL_SEND_OUTWARD, emailSendInputSchema, requireEmailSendMessage } from "./email-send-tool";
+import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
 
 // Structural tool-server type — the narrow `registerTool` surface this module
 // uses. Kept STRUCTURAL (not imported from `@cinatra-ai/mcp-server`) so the
@@ -76,12 +76,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
           fromName: input.fromName,
           fromEmail: input.fromEmail,
         },
-        {
-          connectorId: input.connectorId,
-          senderIdentityId: input.senderIdentityId,
-          userId,
-          orgId,
-        },
+        emailSendRouting(input, { userId, orgId }),
       );
 
       return {
