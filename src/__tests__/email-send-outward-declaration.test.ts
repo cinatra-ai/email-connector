@@ -22,8 +22,8 @@ const EXPECTED_OUTWARD = {
   subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
   bind: {
     fromRow: {
-      to: { input: "recipients", field: "email" },
-      subject: { input: "recipients", field: "subject" },
+      to: { input: "recipients", field: "email", key: "artifactId" },
+      subject: { input: "recipients", field: "subject", key: "artifactId" },
     },
     revisionText: "textBody",
   },
@@ -70,7 +70,10 @@ const isPlain = (v: unknown): v is Record<string, unknown> =>
 // a bind of only `fromRow` and `revisionText`; at most 16 bound arguments, each
 // a non-empty name of at most 256 characters, not a subject field, not
 // `__proto__`, `constructor` or `prototype`, and not named twice; each source
-// exactly `{input}` or `{input, field}` of non-empty names.
+// exactly `{input}` (a text row) or `{input, field, key}` (a list row) of
+// non-empty names: a list source names its key, the record field that holds
+// the item's artifact id, which is not `__proto__`, `constructor` or
+// `prototype`, and every source over one input names the same key.
 function expectReadableBind(outward: unknown): void {
   expect(isPlain(outward)).toBe(true);
   const o = outward as Record<string, unknown>;
@@ -94,8 +97,19 @@ function expectReadableBind(outward: unknown): void {
   for (const source of Object.values(fromRow)) {
     expect(isPlain(source)).toBe(true);
     const keys = Reflect.ownKeys(source as object).sort();
-    expect([["input"], ["field", "input"]]).toContainEqual(keys);
-    for (const k of keys) expect(typeof (source as Record<string, unknown>)[k as string]).toBe("string");
+    expect([["input"], ["field", "input", "key"]]).toContainEqual(keys);
+    for (const k of keys) {
+      const v = (source as Record<string, unknown>)[k as string];
+      expect(typeof v === "string" && v.length > 0 && v.length <= 256).toBe(true);
+    }
+  }
+  // A list source names its key; sources over one input name the same key.
+  const keyOfInput = new Map<unknown, unknown>();
+  for (const source of Object.values(fromRow) as Array<Record<string, unknown>>) {
+    if (!("field" in source)) continue;
+    expect(["__proto__", "constructor", "prototype"]).not.toContain(source.key);
+    if (keyOfInput.has(source.input)) expect(source.key).toBe(keyOfInput.get(source.input));
+    keyOfInput.set(source.input, source.key);
   }
 }
 

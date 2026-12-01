@@ -55,9 +55,14 @@ export type EmailSendInput = z.infer<typeof emailSendInputSchema>;
 //     revision.
 //   - `bind` asks the host to fill the rest on an agent run: `to` and `subject`
 //     from the `email` and `subject` columns of the publish card's list row over
-//     the input `recipients` (the record at the item's position), and
-//     `textBody` from the text of the item's pinned revision. The run's call
-//     then names only the item; the host refuses any other argument.
+//     the input `recipients`, and `textBody` from the text of the item's
+//     pinned revision. The run's call then names only the item; the host
+//     refuses any other argument.
+//   - The record is the one at the item's position, and its `artifactId`
+//     field (the `key`) must hold the item's artifact id, or the host refuses
+//     the call: each record of `recipients` carries the `artifactId` of its
+//     mail body, so a list in another order than the items never sends one
+//     person's text to another.
 // A publishing step whose card shows these rows under other names cannot drive
 // this tool on an agent run: the host refuses the call. A chat call (no agent
 // run) is not filled and keeps its own arguments. A declaration only adds a
@@ -68,8 +73,8 @@ export const EMAIL_SEND_OUTWARD = {
     subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
     bind: {
       fromRow: {
-        to: { input: "recipients", field: "email" },
-        subject: { input: "recipients", field: "subject" },
+        to: { input: "recipients", field: "email", key: "artifactId" },
+        subject: { input: "recipients", field: "subject", key: "artifactId" },
       },
       revisionText: "textBody",
     },
