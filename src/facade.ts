@@ -220,7 +220,13 @@ function getProvider(id: string): EmailConnector {
  *
  * Throws if (a) no email connector is registered, (b) routing chain
  * cannot resolve to a registered provider, (c) the provider's `send`
- * throws (dev-mode-misconfig / network / auth — provider-specific).
+ * throws (dev-mode-misconfig / network / auth — provider-specific), (d)
+ * `requireFromHonoured` is set, the message names a `fromEmail` and the
+ * resolved provider does not declare `supportsCustomFrom: true`: such a
+ * provider would send from its own address instead. Nothing is sent then.
+ * Whether the address is one the acting person may send from is the
+ * provider's check (Gmail: the person's connected account or one of its
+ * verified send-as addresses); it refuses any other.
  */
 export async function sendEmailThroughSystem(
   msg: EmailSystemMessage,
@@ -236,6 +242,11 @@ export async function sendEmailThroughSystem(
      * interpret it.
      */
     correlation?: EmailTransportCorrelation;
+    /**
+     * Refuse, with nothing sent, a message whose `fromEmail` the resolved
+     * provider cannot honour (`email_send` sets it when a call names a sender).
+     */
+    requireFromHonoured?: boolean;
   },
 ): Promise<EmailSendReceipt> {
   const deps = getDeps();
@@ -247,6 +258,17 @@ export async function sendEmailThroughSystem(
       orgId: opts?.orgId,
     })) ?? firstRegisteredConnectorId();
   const connector = getProvider(connectorId);
+  if (
+    opts?.requireFromHonoured === true &&
+    typeof msg.fromEmail === "string" &&
+    msg.fromEmail.trim().length > 0 &&
+    connector.definition.supportsCustomFrom !== true
+  ) {
+    throw new Error(
+      `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot send from ` +
+        `${msg.fromEmail}. Connect a mailbox that sends from that address.`,
+    );
+  }
   const msgWithOverride = deps.applyDevModeOverride(msg);
   const receipt = await connector.send(msgWithOverride, { userId: opts?.userId });
 

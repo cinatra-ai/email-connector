@@ -36,7 +36,14 @@ export const emailSendInputSchema = z.object({
   bcc: z.array(z.string().min(1)).optional(),
   replyTo: z.string().optional(),
   fromName: z.string().optional(),
-  fromEmail: z.string().optional(),
+  fromEmail: z
+    .string()
+    .optional()
+    .describe(
+      "Optional. The address to send from: the acting person's mailbox or one they may send as. " +
+        "Without it, the person's default mailbox sends. A sender that cannot send from it refuses the call; " +
+        "nothing is sent from another address. On an agent run the host fills it from the publish card's From row.",
+    ),
   // Routing overrides. Defined precedence is not mutually-exclusive-enforced
   // because precedence is a friendlier API than a hard reject: the facade's
   // resolveConnectorId checks `explicitConnectorId` FIRST, so if BOTH are
@@ -56,8 +63,9 @@ export type EmailSendInput = z.infer<typeof emailSendInputSchema>;
 //   - `bind` asks the host to fill the rest on an agent run: `to` and `subject`
 //     from the `email` and `subject` columns of the publish card's list row over
 //     the input `recipients`, and `textBody` from the text of the item's
-//     pinned revision. The run's call then names only the item; the host
-//     refuses any other argument.
+//     pinned revision, and `fromEmail` from the card's text row over the
+//     input `senderEmail` (the From the person approved). The run's call then
+//     names only the item; the host refuses any other argument.
 //   - The record is the one at the item's position, and its `artifactId`
 //     field (the `key`) must hold the item's artifact id, or the host refuses
 //     the call: each record of `recipients` carries the `artifactId` of its
@@ -75,6 +83,7 @@ export const EMAIL_SEND_OUTWARD = {
       fromRow: {
         to: { input: "recipients", field: "email", key: "artifactId" },
         subject: { input: "recipients", field: "subject", key: "artifactId" },
+        fromEmail: { input: "senderEmail" },
       },
       revisionText: "textBody",
     },
@@ -82,6 +91,31 @@ export const EMAIL_SEND_OUTWARD = {
 };
 
 const filled = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
+
+/**
+ * The facade's routing options for a call. A call that names a sender
+ * (`fromEmail`) also asks the facade to refuse when the resolved sender
+ * cannot honour it: an approved From is sent or refused, never replaced by
+ * another mailbox. A call without one gets exactly the options it had before.
+ */
+export function emailSendRouting(
+  input: EmailSendInput,
+  actor: { userId?: string; orgId?: string },
+): {
+  connectorId?: string;
+  senderIdentityId?: string;
+  userId?: string;
+  orgId?: string;
+  requireFromHonoured?: true;
+} {
+  return {
+    connectorId: input.connectorId,
+    senderIdentityId: input.senderIdentityId,
+    userId: actor.userId,
+    orgId: actor.orgId,
+    ...(filled(input.fromEmail) ? { requireFromHonoured: true as const } : {}),
+  };
+}
 
 /**
  * The recipient list, subject and body of a call, or an Error that names every
