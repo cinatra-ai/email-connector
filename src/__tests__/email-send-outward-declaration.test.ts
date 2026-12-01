@@ -115,6 +115,16 @@ function expectReadableBind(outward: unknown): void {
   }
 }
 
+describe("register(ctx) registers email_send as one plain tool object", () => {
+  it("carries exactly name, description, inputSchema, outward and handler, with the outward block as declared", () => {
+    const registered = ctxRegistration() as unknown as Record<string, unknown>;
+    expect(Reflect.ownKeys(registered).sort()).toEqual(["description", "handler", "inputSchema", "name", "outward"]);
+    expect(registered.name).toBe("email_send");
+    expect(registered.outward).toStrictEqual(EXPECTED_OUTWARD);
+    expect(typeof registered.handler).toBe("function");
+  });
+});
+
 describe("email_send declares the approved item and the values the host fills (cinatra#4860)", () => {
   for (const [path, read] of [
     ["the host-static module", staticRegistration],

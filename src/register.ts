@@ -112,7 +112,9 @@ export function register(ctx: ExtensionHostContext): void {
       "wrapper around the email-send capability — works with Gmail today and any " +
       "future provider (SMTP, SES, Outlook) the operator registers.",
     inputSchema: emailSendInputSchema,
-    ...EMAIL_SEND_OUTWARD,
+    // Written as a named property, not a spread: the host's authz inventory
+    // reads a registration's object literal and refuses a spread in it.
+    outward: EMAIL_SEND_OUTWARD.outward,
     handler: async (rawInput) => {
       const input = emailSendInputSchema.parse(rawInput);
       // Refuse a call that lacks a recipient, subject or body before anything

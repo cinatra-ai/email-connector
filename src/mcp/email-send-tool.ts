@@ -74,8 +74,10 @@ export type EmailSendInput = z.infer<typeof emailSendInputSchema>;
 // A publishing step whose card shows these rows under other names cannot drive
 // this tool on an agent run: the host refuses the call. A chat call (no agent
 // run) is not filled and keeps its own arguments. A declaration only adds a
-// hold; it never authorizes a call. Spread from a constant so an SDK config
-// type that does not list `bind` yet still accepts the registration.
+// hold; it never authorizes a call. Kept in one constant so an SDK config type
+// that does not list `bind` yet still accepts the registration. The host-static
+// module spreads it; `register(ctx)` names `outward: EMAIL_SEND_OUTWARD.outward`,
+// because the host's authz inventory refuses a spread in that registration.
 export const EMAIL_SEND_OUTWARD = {
   outward: {
     subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
