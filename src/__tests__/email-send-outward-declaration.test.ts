@@ -16,7 +16,8 @@ import { register } from "../register";
 // cinatra#3745 and cinatra#4860: `email_send` declares `outward` with the
 // approved item as its subject and a `bind`: on an agent run the call names only
 // the item, and the host fills `to` and `subject` from the publish card's list
-// row over `recipients` and `textBody` from the item's pinned revision text.
+// row over `recipients`, `fromEmail` from the card's text row over
+// `senderEmail`, and `textBody` from the item's pinned revision text.
 // Both registration paths must carry exactly this declaration.
 const EXPECTED_OUTWARD = {
   subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
@@ -24,6 +25,7 @@ const EXPECTED_OUTWARD = {
     fromRow: {
       to: { input: "recipients", field: "email", key: "artifactId" },
       subject: { input: "recipients", field: "subject", key: "artifactId" },
+      fromEmail: { input: "senderEmail" },
     },
     revisionText: "textBody",
   },
@@ -133,7 +135,7 @@ describe("email_send declares the approved item and the values the host fills (c
         properties: Record<string, unknown>;
         required?: string[];
       };
-      for (const name of ["artifactId", "representationRevisionId", "to", "subject", "textBody"]) {
+      for (const name of ["artifactId", "representationRevisionId", "to", "subject", "textBody", "fromEmail"]) {
         expect(Object.keys(json.properties)).toContain(name);
         expect(json.required ?? []).not.toContain(name);
       }
@@ -147,6 +149,7 @@ describe("email_send declares the approved item and the values the host fills (c
         to: "ada@example.com",
         subject: "Hello",
         textBody: "Body",
+        fromEmail: "me@example.com",
       };
       expect(registered.inputSchema.safeParse(filled).success).toBe(true);
     });

@@ -24,7 +24,7 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
-import { EMAIL_SEND_OUTWARD, emailSendInputSchema, requireEmailSendMessage } from "./mcp/email-send-tool";
+import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 
 const PACKAGE_NAME = "@cinatra-ai/email-connector";
 
@@ -138,12 +138,7 @@ export function register(ctx: ExtensionHostContext): void {
           fromName: input.fromName,
           fromEmail: input.fromEmail,
         },
-        {
-          connectorId: input.connectorId,
-          senderIdentityId: input.senderIdentityId,
-          userId,
-          orgId,
-        },
+        emailSendRouting(input, { userId, orgId }),
       );
     },
   });
