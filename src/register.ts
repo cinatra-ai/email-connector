@@ -18,13 +18,13 @@
 // routing impls arrive as DATA through `ctx.capabilities`.
 
 import "server-only";
-import { z } from "zod";
 import type {
   ExtensionHostContext,
   HostEmailRoutingService,
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
+import { EMAIL_SEND_OUTWARD, emailSendInputSchema, requireEmailSendMessage } from "./mcp/email-send-tool";
 
 const PACKAGE_NAME = "@cinatra-ai/email-connector";
 
@@ -54,29 +54,8 @@ function hostEmailRouting(ctx: ExtensionHostContext): HostEmailRoutingService | 
   return (provider?.impl as HostEmailRoutingService | undefined) ?? null;
 }
 
-const emailSendInputSchema = z.object({
-  to: z.array(z.string().min(1)).min(1),
-  subject: z.string().min(1),
-  textBody: z.string().min(1),
-  cc: z.array(z.string().min(1)).optional(),
-  bcc: z.array(z.string().min(1)).optional(),
-  replyTo: z.string().optional(),
-  fromName: z.string().optional(),
-  fromEmail: z.string().optional(),
-  connectorId: z.string().optional(),
-  senderIdentityId: z.string().optional(),
-});
-
 const nonEmpty = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim().length > 0 ? v : undefined;
-
-// cinatra#3745: `email_send` sends a message on a person's behalf, so its
-// registration declares `outward`: the host holds each call of it during an
-// agent run for the person's recorded decision. It takes free text and no
-// stored item, so it names no subject. A declaration only adds a hold; it never
-// authorizes a call. A host that does not read the field ignores it. Spread
-// from a constant so an SDK config type without the field still accepts it.
-const EMAIL_SEND_OUTWARD = { outward: {} };
 
 export function register(ctx: ExtensionHostContext): void {
   // Self-configure the facade. The host routing service is REQUIRED on a
@@ -136,6 +115,9 @@ export function register(ctx: ExtensionHostContext): void {
     ...EMAIL_SEND_OUTWARD,
     handler: async (rawInput) => {
       const input = emailSendInputSchema.parse(rawInput);
+      // Refuse a call that lacks a recipient, subject or body before anything
+      // else runs, whoever calls (cinatra#4860).
+      const message = requireEmailSendMessage(input);
       // Resolve the actor from the TRUSTED request/run context (never from
       // input). Treat blank ids as absent so a doomed sender-identity lookup
       // with ownerId="" is skipped.
@@ -147,9 +129,9 @@ export function register(ctx: ExtensionHostContext): void {
       // receipt directly.
       return sendEmailThroughSystem(
         {
-          to: input.to,
-          subject: input.subject,
-          textBody: input.textBody,
+          to: message.to,
+          subject: message.subject,
+          textBody: message.textBody,
           cc: input.cc,
           bcc: input.bcc,
           replyTo: input.replyTo,

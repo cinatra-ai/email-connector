@@ -11,8 +11,8 @@ import "server-only";
 // want to send a single email.
 // ---------------------------------------------------------------------------
 
-import { z } from "zod";
 import { sendEmailThroughSystem } from "../facade";
+import { EMAIL_SEND_OUTWARD, emailSendInputSchema, requireEmailSendMessage } from "./email-send-tool";
 
 // Structural tool-server type — the narrow `registerTool` surface this module
 // uses. Kept STRUCTURAL (not imported from `@cinatra-ai/mcp-server`) so the
@@ -29,24 +29,6 @@ type EmailToolServer = {
   registerTool(...args: any[]): unknown;
 };
 
-const emailSendInputSchema = z.object({
-  to: z.array(z.string().min(1)).min(1),
-  subject: z.string().min(1),
-  textBody: z.string().min(1),
-  cc: z.array(z.string().min(1)).optional(),
-  bcc: z.array(z.string().min(1)).optional(),
-  replyTo: z.string().optional(),
-  fromName: z.string().optional(),
-  fromEmail: z.string().optional(),
-  // Routing overrides. Defined precedence is not mutually-exclusive-enforced
-  // because precedence is a friendlier API than a hard reject: the facade's
-  // resolveConnectorId checks `explicitConnectorId` FIRST, so if BOTH are
-  // passed `connectorId` wins and `senderIdentityId` is ignored. Callers
-  // should pass at most one; passing both is not an error, just redundant.
-  connectorId: z.string().optional(),
-  senderIdentityId: z.string().optional(),
-});
-
 /**
  * Resolves the TRUSTED human subject `{ userId, orgId }` for the current
  * invocation. The host injects this (it reads the request/run context store);
@@ -54,14 +36,6 @@ const emailSendInputSchema = z.object({
  * does not populate with an actor.
  */
 export type EmailSendActorResolver = () => Promise<{ userId?: string; orgId?: string }>;
-
-// cinatra#3745: `email_send` sends a message on a person's behalf, so its
-// registration declares `outward`: the host holds each call of it during an
-// agent run for the person's recorded decision. It takes free text and no
-// stored item, so it names no subject. A declaration only adds a hold; it never
-// authorizes a call. A host that does not read the field ignores it. Spread
-// from a constant so an SDK config type without the field still accepts it.
-const EMAIL_SEND_OUTWARD = { outward: {} };
 
 export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: EmailSendActorResolver): void {
   server.registerTool(
@@ -78,6 +52,9 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
     },
     async (rawInput) => {
       const input = emailSendInputSchema.parse(rawInput);
+      // Refuse a call that lacks a recipient, subject or body before anything
+      // else runs, whoever calls (cinatra#4860).
+      const message = requireEmailSendMessage(input);
       // Resolve the trusted actor from the request/run context via the
       // host-injected resolver (NOT the MCP SDK `extra`, which carries no actor).
       const actor = resolveActor ? await resolveActor() : {};
@@ -90,9 +67,9 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
 
       const receipt = await sendEmailThroughSystem(
         {
-          to: input.to,
-          subject: input.subject,
-          textBody: input.textBody,
+          to: message.to,
+          subject: message.subject,
+          textBody: message.textBody,
           cc: input.cc,
           bcc: input.bcc,
           replyTo: input.replyTo,
