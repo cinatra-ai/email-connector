@@ -37,4 +37,4 @@ project's merged pull request and release-tag history.
 - ci(release): pin reusable-extension-release to gated v0.1.1 (release-approval wall) (#26)
 - chore: add cinatra.vendor and displayName connector metadata (#27)
 - chore(deps): declare cinatra.consumes for closure-gate enrollment (#28)
-
+- The connector declares the start of the names of its tools, `email_`, as `cinatra.mcpPrimitivePrefixes` in its manifest, so the manifest says which tool it provides; no behaviour changes (0.1.5)

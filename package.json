@@ -1,6 +1,6 @@
 {
   "name": "@cinatra-ai/email-connector",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "license": "Apache-2.0",
   "files": [
     "src",
@@ -50,6 +50,9 @@
       "authSession",
       "capabilities"
     ],
-    "sdkAbiRange": "^2"
+    "sdkAbiRange": "^2",
+    "mcpPrimitivePrefixes": [
+      "email_"
+    ]
   }
 }
