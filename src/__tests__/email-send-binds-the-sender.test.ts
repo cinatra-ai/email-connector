@@ -77,8 +77,8 @@ function staticHandler(): Handler {
   let handler: Handler | null = null;
   registerEmailPrimitives(
     {
-      registerTool(_name: string, _config: unknown, h: Handler) {
-        handler = h;
+      registerTool(name: string, _config: unknown, h: Handler) {
+        if (name === "email_send") handler = h;
       },
     },
     async () => ({ userId: "u-1", orgId: "o-1" }),
