@@ -13,6 +13,8 @@
 // It also registers the `email_send` MCP primitive through the host `ctx`
 // ports: `ctx.mcp.registerTool` registers the tool, `ctx.authSession` resolves
 // the trusted actor, and delivery flows through the provider-neutral facade.
+// Beside it, the read tool `email_sender_addresses_list` (cinatra#6461) gives a
+// step of an agent's own flow the addresses the person may send from.
 //
 // SDK imports here are TYPE-ONLY (host-peer value-import gate): the host
 // routing impls arrive as DATA through `ctx.capabilities`.
@@ -21,10 +23,28 @@ import "server-only";
 import type {
   ExtensionHostContext,
   HostEmailRoutingService,
+  HostMcpToolRegistration,
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
 import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
+import {
+  EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
+  emailSenderAddressesInputSchema,
+  listEmailSenderAddresses,
+} from "./mcp/sender-addresses-tool";
+
+// The host's tool registry reads a registration's `passthroughStep` (whether a
+// flow step may call the tool without a model, cinatra#3745) on this road too;
+// the SDK's registration type does not list the field yet. The context is typed
+// with it so the read tool below states it as a named property: the host's authz
+// inventory refuses a spread or a cast in a registration.
+type StepDeclaringRegistration = HostMcpToolRegistration & { passthroughStep?: "read" | "publishing" };
+type RegisterContext = Omit<ExtensionHostContext, "mcp"> & {
+  mcp: Omit<ExtensionHostContext["mcp"], "registerTool"> & {
+    registerTool(tool: StepDeclaringRegistration): void;
+  };
+};
 
 const PACKAGE_NAME = "@cinatra-ai/email-connector";
 
@@ -49,7 +69,7 @@ function isEmailConnector(impl: unknown): impl is EmailConnector {
   );
 }
 
-function hostEmailRouting(ctx: ExtensionHostContext): HostEmailRoutingService | null {
+function hostEmailRouting(ctx: Pick<ExtensionHostContext, "capabilities">): HostEmailRoutingService | null {
   const provider = ctx.capabilities.resolveProviders("@cinatra-ai/host:email-routing")[0];
   return (provider?.impl as HostEmailRoutingService | undefined) ?? null;
 }
@@ -57,7 +77,7 @@ function hostEmailRouting(ctx: ExtensionHostContext): HostEmailRoutingService | 
 const nonEmpty = (v: unknown): string | undefined =>
   typeof v === "string" && v.trim().length > 0 ? v : undefined;
 
-export function register(ctx: ExtensionHostContext): void {
+export function register(ctx: RegisterContext): void {
   // Self-configure the facade. The host routing service is REQUIRED on a
   // cutover host (it is published by a boot import well before activation);
   // fail loud if absent so a mis-wired boot can't silently mis-route mail.
@@ -101,6 +121,28 @@ export function register(ctx: ExtensionHostContext): void {
         message: Parameters<typeof sendEmailThroughSystem>[0],
         opts: Parameters<typeof sendEmailThroughSystem>[1],
       ) => sendEmailThroughSystem(message, opts),
+    },
+  });
+
+  // cinatra#6461: the addresses the acting person may send from, for a step of
+  // an agent's own flow that calls it without a model. Registered here, on the
+  // register(ctx) road, so the host classifies it as an extension tool by its
+  // registration and core names no tool of this connector.
+  ctx.mcp.registerTool({
+    name: "email_sender_addresses_list",
+    description: EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
+    inputSchema: emailSenderAddressesInputSchema,
+    outward: "none",
+    passthroughStep: "read",
+    handler: async () => {
+      const actor = await ctx.authSession.getActor();
+      const userId = nonEmpty(actor?.userId);
+      if (!userId) {
+        throw new Error(
+          "email_sender_addresses_list: the request carries no acting person, so no address is listed.",
+        );
+      }
+      return listEmailSenderAddresses(deps.resolveConnectorProviders?.() ?? [], userId);
     },
   });
 
