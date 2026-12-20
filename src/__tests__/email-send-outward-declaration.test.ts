@@ -40,7 +40,7 @@ function staticRegistration(): Registered {
       configs.set(name, config);
     },
   });
-  expect([...configs.keys()]).toEqual(["email_send"]);
+  expect([...configs.keys()]).toEqual(["email_send", "email_sender_addresses_list"]);
   return configs.get("email_send") as unknown as Registered;
 }
 
