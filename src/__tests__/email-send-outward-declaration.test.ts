@@ -40,7 +40,7 @@ function staticRegistration(): Registered {
       configs.set(name, config);
     },
   });
-  expect([...configs.keys()]).toEqual(["email_send", "email_sender_addresses_list"]);
+  expect([...configs.keys()]).toEqual(["email_send"]);
   return configs.get("email_send") as unknown as Registered;
 }
 
@@ -60,8 +60,8 @@ function ctxRegistration(): Registered {
     authSession: { getActor: async () => null },
   };
   register(ctx as never);
-  expect(tools.map((t) => t.name)).toEqual(["email_send"]);
-  return tools[0] as unknown as Registered;
+  expect(tools.map((t) => t.name)).toEqual(["email_sender_addresses_list", "email_send"]);
+  return tools.find((t) => t.name === "email_send") as unknown as Registered;
 }
 
 const isPlain = (v: unknown): v is Record<string, unknown> =>

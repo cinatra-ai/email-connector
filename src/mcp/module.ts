@@ -2,9 +2,10 @@ import "server-only";
 
 // ---------------------------------------------------------------------------
 // @cinatra-ai/email-connector MCP module — exposes the `email_send`
-// primitive and the `email_sender_addresses_list` read (cinatra#6461). Wired
-// into the Cinatra MCP server registry from `src/lib/mcp-server.ts` alongside
-// the other createXModule() helpers.
+// primitive. Wired into the Cinatra MCP server registry from
+// `src/lib/mcp-server.ts` alongside the other createXModule() helpers. The
+// `email_sender_addresses_list` read is registered by `register(ctx)` only
+// (../register.ts, cinatra#6461).
 //
 // Current email outreach sends flow through
 // `email_outreach_send_initial_start` (orchestrated, batch). `email_send` is
@@ -14,22 +15,6 @@ import "server-only";
 
 import { sendEmailThroughSystem } from "../facade";
 import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
-import { listInstalledEmailConnectors } from "../registry";
-import {
-  EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
-  EMAIL_SENDER_ADDRESSES_TOOL_NAME,
-  emailSenderAddressesInputSchema,
-  listEmailSenderAddresses,
-} from "./sender-addresses-tool";
-
-// cinatra#6461: the sender-address read is a tool a flow step calls without a
-// model (`passthroughStep: "read"`) and that acts on nothing outside
-// (`outward: "none"`). Spread from constants, like the other connectors'
-// declarations: the SDK config type does not list `passthroughStep`, and a
-// host that does not read a field ignores it.
-const READ_STEP = { passthroughStep: "read" as const };
-const NO_OUTWARD = { outward: "none" as const };
-
 // Structural tool-server type — the narrow `registerTool` surface this module
 // uses. Kept STRUCTURAL (not imported from `@cinatra-ai/mcp-server`) so the
 // connector depends only on the SDK; the host's real `McpRuntimeToolServer`,
@@ -107,34 +92,6 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
     },
   );
 
-  // cinatra#6461: the addresses the acting person may send from, for a step of
-  // an agent's own flow. The person comes from the host-injected resolver, the
-  // providers from the registry (the live `email-send` providers included).
-  server.registerTool(
-    "email_sender_addresses_list",
-    {
-      title: EMAIL_SENDER_ADDRESSES_TOOL_NAME,
-      description: EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
-      inputSchema: emailSenderAddressesInputSchema,
-      ...NO_OUTWARD,
-      ...READ_STEP,
-    },
-    async () => {
-      const actor = resolveActor ? await resolveActor() : {};
-      const userId =
-        typeof actor?.userId === "string" && actor.userId.trim().length > 0 ? actor.userId : undefined;
-      if (!userId) {
-        throw new Error(
-          "email_sender_addresses_list: the request carries no acting person, so no address is listed.",
-        );
-      }
-      const result = await listEmailSenderAddresses(listInstalledEmailConnectors(), userId);
-      return {
-        content: [{ type: "text", text: JSON.stringify(result) }],
-        structuredContent: result as unknown as Record<string, unknown>,
-      };
-    },
-  );
 }
 
 /**
