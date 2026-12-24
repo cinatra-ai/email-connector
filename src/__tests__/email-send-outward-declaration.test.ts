@@ -60,7 +60,7 @@ function ctxRegistration(): Registered {
     authSession: { getActor: async () => null },
   };
   register(ctx as never);
-  expect(tools.map((t) => t.name)).toEqual(["email_sender_addresses_list", "email_send"]);
+  expect(tools.map((t) => t.name)).toEqual(["email_sender_addresses_list", "email_replies_check", "email_send"]);
   return tools.find((t) => t.name === "email_send") as unknown as Registered;
 }
 
