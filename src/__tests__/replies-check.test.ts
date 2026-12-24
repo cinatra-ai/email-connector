@@ -9,10 +9,11 @@ import { register } from "../register";
 import { registerEmailPrimitives } from "../mcp/module";
 
 // cinatra#6836: `email_replies_check` tells for up to 50 recipients whether
-// each has answered since a given time. The lookup goes through the real facade
-// here; only the providers are made up. "Not answered" needs a real read of the
-// mailbox that sends from the entry's address; everything else that is no
-// answer is "cannot tell" with a reason.
+// each has answered since a given time. The facade is the real one here; only
+// the providers and the host's routing are made up. "Not answered" needs a real
+// read of the connected mailbox that sends from the entry's address, over all
+// its conversations; everything else that is no answer is "cannot tell" with a
+// reason.
 
 const SINCE = "2026-01-10T09:00:00.000Z";
 const ANSWERED_AT = "2026-01-12T08:30:00.000Z";
@@ -33,29 +34,46 @@ type FindReply = (opts: {
   userId?: string;
 }) => Promise<Reply | null>;
 
-/** A person's mailbox in which the given recipients have answered. */
-function mailbox(
-  id: string,
-  opts: { account?: string; aliases?: string[]; answeredBy?: string[]; findReply?: FindReply; scope?: string } = {},
-) {
+type Mail = { from: string; at?: string; thread?: string };
+type MailboxOptions = {
+  account?: string;
+  aliases?: string[];
+  mails?: Mail[];
+  findReply?: FindReply;
+  scope?: string;
+  status?: "connected" | "incomplete" | "not_connected";
+};
+
+/** A provider over the given mails. A lookup honours the time and the conversation it is given. */
+function mailbox(id: string, opts: MailboxOptions = {}) {
   const findReply: FindReply =
     opts.findReply ??
-    (async ({ recipientEmail }) =>
-      opts.answeredBy?.includes(recipientEmail)
+    (async ({ recipientEmail, sentAfter, providerThreadId }) => {
+      const mail = (opts.mails ?? []).find(
+        ({ from, at = ANSWERED_AT, thread = "t-1" }) =>
+          from === recipientEmail &&
+          (!sentAfter || Date.parse(at) >= Date.parse(sentAfter)) &&
+          (!providerThreadId || thread === providerThreadId),
+      );
+      return mail
         ? {
             providerId: id,
             providerMessageId: "m-1",
-            fromEmail: recipientEmail,
+            fromEmail: mail.from,
             subject: `Re: ${MAIL_TEXT}`,
             snippet: MAIL_TEXT,
-            receivedAt: ANSWERED_AT,
+            receivedAt: mail.at ?? ANSWERED_AT,
           }
-        : null);
+        : null;
+    });
   return {
     definition: { connectorId: id, name: id, connectionScope: opts.scope ?? "user" },
     send: vi.fn(),
     findReply: vi.fn(findReply),
-    getStatus: vi.fn(async () => ({ status: "connected", accountEmail: opts.account ?? "me@example.com" })),
+    getStatus: vi.fn(async () => ({
+      status: opts.status ?? "connected",
+      accountEmail: opts.account ?? "me@example.com",
+    })),
     listFromAddresses: vi.fn(async () => (opts.aliases ?? []).map((email) => ({ email }))),
   };
 }
@@ -65,12 +83,13 @@ type Registered = Record<string, unknown> & {
   handler: (input: unknown) => Promise<unknown>;
 };
 
-function registerWith(providers: unknown[], actor: { userId?: string } | null = { userId: "u1" }): Registered {
+function registerWith(
+  providers: unknown[],
+  actor: { userId?: string } | null = { userId: "u1" },
+  resolveConnectorId = async (opts: { explicitConnectorId?: string }) => opts.explicitConnectorId ?? null,
+): Registered {
   const tools: Array<Record<string, unknown>> = [];
-  const routing = {
-    resolveConnectorId: async (opts: { explicitConnectorId?: string }) => opts.explicitConnectorId ?? null,
-    applyDevModeOverride: vi.fn(),
-  };
+  const routing = { resolveConnectorId, applyDevModeOverride: vi.fn() };
   const ctx = {
     capabilities: {
       resolveProviders: (key: string) =>
@@ -125,7 +144,7 @@ describe("email_replies_check: the registration", () => {
 
 describe("email_replies_check: the answers", () => {
   it("answers a flow step's call for several recipients, in their order, without any mail text", async () => {
-    const gmail = mailbox("gmail", { answeredBy: ["ada@example.org"] });
+    const gmail = mailbox("gmail", { mails: [{ from: "ada@example.org" }] });
     const tool = registerWith([gmail]);
     // As the host calls it for a flow step: the schema's own output, no model.
     const input = tool.inputSchema.parse({
@@ -209,7 +228,7 @@ describe("email_replies_check: the answers", () => {
 
   it("reads the mailbox that sends from the entry's address, whichever registered first", async () => {
     const first = mailbox("first", { account: "other@example.com" });
-    const second = mailbox("second", { aliases: ["Sales@example.com"], answeredBy: ["ada@example.org"] });
+    const second = mailbox("second", { aliases: ["Sales@example.com"], mails: [{ from: "ada@example.org" }] });
     const result = await registerWith([first, second]).handler({
       entries: [entry("ada@example.org", { senderEmail: "sales@example.com" })],
     });
@@ -228,9 +247,79 @@ describe("email_replies_check: the answers", () => {
     expect(gmail.findReply).not.toHaveBeenCalled();
   });
 
+  it("cannot tell with a mailbox that is not connected, although it still names its address", async () => {
+    for (const status of ["not_connected", "incomplete"] as const) {
+      const gmail = mailbox("gmail", { status });
+      const result = await registerWith([gmail]).handler({ entries: [entry("ada@example.org")] });
+      expect(result).toMatchObject({
+        items: [{ answer: "cannot_tell", reason: expect.stringContaining("gmail mailbox is not connected") }],
+      });
+      expect(gmail.findReply).not.toHaveBeenCalled();
+    }
+  });
+
+  it("cannot tell when a second mailbox with the same sending address was not read", async () => {
+    const read = mailbox("read");
+    const unread = mailbox("unread", { status: "not_connected" });
+    const result = await registerWith([read, unread]).handler({ entries: [entry("ada@example.org")] });
+    expect(result).toMatchObject({
+      items: [{ answer: "cannot_tell", reason: expect.stringContaining("unread mailbox is not connected") }],
+    });
+  });
+
+  it("is not held up by a mailbox that is not connected and sends from another address", async () => {
+    const other = mailbox("other", { status: "not_connected", account: "other@example.com" });
+    const result = await registerWith([other, mailbox("gmail")]).handler({ entries: [entry("ada@example.org")] });
+    expect(result).toMatchObject({ items: [{ answer: "not_answered" }] });
+  });
+
+  it("finds a mail outside the given conversation, and none from before the given time", async () => {
+    const gmail = mailbox("gmail", {
+      mails: [
+        { from: "ada@example.org", thread: "t-other" },
+        { from: "bob@example.org", at: "2026-01-09T08:00:00.000Z" },
+      ],
+    });
+    const result = await registerWith([gmail]).handler({
+      entries: [
+        entry("ada@example.org", { providerThreadId: "t-1" }),
+        entry("bob@example.org", { providerThreadId: "t-1" }),
+      ],
+    });
+    expect(result).toMatchObject({
+      items: [{ answer: "answered", answeredAt: ANSWERED_AT }, { answer: "not_answered" }],
+    });
+  });
+
+  it("cannot tell when the look outside the conversation fails", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const gmail = mailbox("gmail", {
+      findReply: async ({ providerThreadId }) => {
+        if (!providerThreadId) throw new Error("quota");
+        return null;
+      },
+    });
+    const result = await registerWith([gmail]).handler({
+      entries: [entry("ada@example.org", { providerThreadId: "t-1" })],
+    });
+    expect(result).toMatchObject({ items: [{ answer: "cannot_tell" }] });
+  });
+
+  it("asks the checked mailbox itself, whatever the host's routing says", async () => {
+    const sendOnly = mailbox("send-only", { scope: "instance" });
+    const gmail = mailbox("gmail", { mails: [{ from: "ada@example.org" }] });
+    for (const routed of [null, "send-only"]) {
+      const tool = registerWith([sendOnly, gmail], { userId: "u1" }, async () => routed);
+      expect(await tool.handler({ entries: [entry("ada@example.org")] })).toMatchObject({
+        items: [{ answer: "answered", answeredAt: ANSWERED_AT }],
+      });
+    }
+    expect(sendOnly.findReply).not.toHaveBeenCalled();
+  });
+
   it("answers all of 50 entries, in their order", async () => {
     const recipients = Array.from({ length: 50 }, (_, i) => `r${i}@example.org`);
-    const gmail = mailbox("gmail", { answeredBy: ["r49@example.org"] });
+    const gmail = mailbox("gmail", { mails: [{ from: "r49@example.org" }] });
     const result = (await registerWith([gmail]).handler({ entries: recipients.map((r) => entry(r)) })) as {
       items: Array<{ recipientEmail: string; answer: string }>;
       total: number;

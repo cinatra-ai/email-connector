@@ -178,10 +178,7 @@ export function register(ctx: RegisterContext): void {
           "email_replies_check: the request carries no acting person, so no mailbox is read.",
         );
       }
-      return checkEmailReplies(deps.resolveConnectorProviders?.() ?? [], entries, {
-        userId,
-        orgId: nonEmpty(actor?.organizationId),
-      });
+      return checkEmailReplies(deps.resolveConnectorProviders?.() ?? [], entries, userId);
     },
   });
 

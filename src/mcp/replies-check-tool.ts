@@ -7,16 +7,18 @@
 // Any mail from the recipient since the time counts as an answer, an automatic
 // reply included. What an answer means is decided by the agent that asks.
 //
-// "Not answered" is only said when the right mailbox was read: the mailbox of
-// the acting person that sends from the entry's sending address. A failed read,
-// a provider that is not a person's mailbox (`connectionScope` other than
-// "user", see the SDK's EmailConnectorDefinition) and an unknown sending
-// address all give "cannot tell". The person comes from the trusted request
-// context, never from the input, and no text of a mail is returned.
+// "Not answered" is only said when the right mailbox was read: the connected
+// mailbox of the acting person that sends from the entry's sending address. A
+// failed read, a mailbox that is not connected, a provider that is not a
+// person's mailbox (`connectionScope` other than "user", see the SDK's
+// EmailConnectorDefinition) and an unknown sending address all give "cannot
+// tell". The lookup asks the very provider that was checked: the facade's
+// routing may end at another connector, whose "no reply" would say nothing
+// about this mailbox. The person comes from the trusted request context, never
+// from the input, and no text of a mail is returned.
 
 import { z } from "zod";
 import type { EmailConnector } from "../contract";
-import { findReplyThroughSystem } from "../facade";
 
 export const EMAIL_REPLIES_CHECK_TOOL_NAME = "email_replies_check";
 export const EMAIL_REPLIES_CHECK_MAX_ENTRIES = 50;
@@ -92,8 +94,11 @@ export function requireEmailRepliesCheckEntries(rawInput: unknown): EmailReplies
   throw new Error(`${EMAIL_REPLIES_CHECK_TOOL_NAME}: nothing was looked up. ${problems.join(" ")}`);
 }
 
-/** A person's mailbox and the addresses it sends from; `null` when they could not be read. */
-type Mailbox = { connectorId: string; name: string; addresses: Set<string> | null };
+/**
+ * A person's mailbox. `addresses` are those it sends from, `null` when they
+ * could not be read. `problem` says why it cannot be searched, when it cannot.
+ */
+type Mailbox = { provider: EmailConnector; addresses: Set<string> | null; problem?: string };
 
 const unreadable = (name: string) =>
   `The ${name} mailbox could not be read. Check that it is connected, then try again.`;
@@ -105,28 +110,47 @@ function warn(name: string, err: unknown): void {
 }
 
 async function readMailbox(provider: EmailConnector, userId: string): Promise<Mailbox> {
-  const { connectorId, name } = provider.definition;
+  const { name } = provider.definition;
   try {
     const status = await provider.getStatus({ userId });
     const aliases = (await provider.listFromAddresses?.({ userId })) ?? [];
     const addresses = [status.accountEmail, ...aliases.map((alias) => alias.email)]
       .filter((email): email is string => typeof email === "string" && email.trim().length > 0)
       .map((email) => email.trim().toLowerCase());
-    return { connectorId, name, addresses: new Set(addresses) };
+    return {
+      provider,
+      addresses: new Set(addresses),
+      ...(status.status === "connected" ? {} : { problem: `The ${name} mailbox is not connected.` }),
+    };
   } catch (err) {
     warn(name, err);
-    return { connectorId, name, addresses: null };
+    return { provider, addresses: null, problem: unreadable(name) };
   }
 }
 
-/** The answer for one entry, read through the facade from the mailbox that sends from its address. */
+/** The time of the recipient's mail in this mailbox, in the conversation or outside it, or null. */
+async function findAnswer(
+  provider: EmailConnector,
+  entry: EmailRepliesCheckEntry,
+  userId: string,
+): Promise<string | null> {
+  const { recipientEmail, sentAfter } = entry;
+  const providerThreadId = entry.providerThreadId?.trim();
+  const match =
+    (providerThreadId
+      ? await provider.findReply({ providerThreadId, recipientEmail, sentAfter, userId })
+      : null) ?? (await provider.findReply({ recipientEmail, sentAfter, userId }));
+  return match ? new Date(match.receivedAt).toISOString() : null;
+}
+
+/** The answer for one entry. "Not answered" needs a read of every mailbox that may hold an answer. */
 async function checkEntry(
   entry: EmailRepliesCheckEntry,
   mailboxes: readonly Mailbox[],
   noMailboxReason: string,
-  actor: { userId: string; orgId?: string },
+  userId: string,
 ): Promise<EmailRepliesCheckItem> {
-  const { recipientEmail, senderEmail, sentAfter } = entry;
+  const { recipientEmail, senderEmail } = entry;
   const cannotTell = (reason: string): EmailRepliesCheckItem => ({
     recipientEmail,
     senderEmail,
@@ -135,48 +159,40 @@ async function checkEntry(
   });
   if (mailboxes.length === 0) return cannotTell(noMailboxReason);
 
-  const owners = mailboxes.filter((mailbox) => mailbox.addresses?.has(senderEmail.toLowerCase()));
-  if (owners.length === 0) {
-    const failed = mailboxes.find((mailbox) => mailbox.addresses === null);
+  const candidates = mailboxes.filter(({ addresses }) => !addresses || addresses.has(senderEmail.toLowerCase()));
+  if (candidates.length === 0) {
     return cannotTell(
-      failed
-        ? unreadable(failed.name)
-        : `No connected mailbox of this person is known to send from ${senderEmail}. ` +
-            `Connect that mailbox, or refresh its sending addresses.`,
+      `No mailbox of this person is known to send from ${senderEmail}. ` +
+        `Connect that mailbox, or refresh its sending addresses.`,
     );
   }
 
-  let failedReason: string | undefined;
-  for (const { connectorId, name } of owners) {
+  let problem: string | undefined;
+  for (const mailbox of candidates) {
+    if (mailbox.problem) {
+      problem = mailbox.problem;
+      continue;
+    }
     try {
-      const match = await findReplyThroughSystem({
-        connectorId,
-        recipientEmail,
-        sentAfter,
-        providerThreadId: entry.providerThreadId?.trim() || undefined,
-        userId: actor.userId,
-        orgId: actor.orgId,
-      });
-      if (match) {
-        const answeredAt = new Date(match.receivedAt).toISOString();
-        return { recipientEmail, senderEmail, answer: "answered", answeredAt };
-      }
+      const answeredAt = await findAnswer(mailbox.provider, entry, userId);
+      if (answeredAt) return { recipientEmail, senderEmail, answer: "answered", answeredAt };
     } catch (err) {
+      const { name } = mailbox.provider.definition;
       warn(name, err);
-      failedReason = unreadable(name);
+      problem = unreadable(name);
     }
   }
-  return failedReason ? cannotTell(failedReason) : { recipientEmail, senderEmail, answer: "not_answered" };
+  return problem ? cannotTell(problem) : { recipientEmail, senderEmail, answer: "not_answered" };
 }
 
 /** One answer for each entry, in the order of the entries. */
 export async function checkEmailReplies(
   providers: readonly EmailConnector[],
   entries: readonly EmailRepliesCheckEntry[],
-  actor: { userId: string; orgId?: string },
+  userId: string,
 ): Promise<EmailRepliesCheckResult> {
   const personal = providers.filter((provider) => provider.definition.connectionScope === "user");
-  const mailboxes = await Promise.all(personal.map((provider) => readMailbox(provider, actor.userId)));
+  const mailboxes = await Promise.all(personal.map((provider) => readMailbox(provider, userId)));
   const noMailboxReason =
     providers.length === 0
       ? "No email provider is installed."
@@ -185,7 +201,7 @@ export async function checkEmailReplies(
   const items: EmailRepliesCheckItem[] = [];
   for (let at = 0; at < entries.length; at += PARALLEL_LOOKUPS) {
     const batch = entries.slice(at, at + PARALLEL_LOOKUPS);
-    items.push(...(await Promise.all(batch.map((entry) => checkEntry(entry, mailboxes, noMailboxReason, actor)))));
+    items.push(...(await Promise.all(batch.map((entry) => checkEntry(entry, mailboxes, noMailboxReason, userId)))));
   }
   return { items, total: items.length };
 }
