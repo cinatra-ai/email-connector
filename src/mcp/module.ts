@@ -44,10 +44,10 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
     {
       title: "email_send",
       description:
-        "Send a single transactional email via the user's primary email connector " +
-        "(or an explicit connectorId / senderIdentityId override). Provider-agnostic " +
-        "wrapper around the @cinatra-ai/email-connector facade — works with Gmail today " +
-        "and any future provider (SMTP, SES, Outlook) the operator registers.",
+        "Send a single transactional email via the sender identity's email provider, " +
+        "else the one chosen for this instance (or an explicit connectorId / " +
+        "senderIdentityId override). Provider-agnostic wrapper around the " +
+        "@cinatra-ai/email-connector facade — works with any provider the operator installs.",
       inputSchema: emailSendInputSchema,
       ...EMAIL_SEND_OUTWARD,
     },

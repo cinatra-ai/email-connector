@@ -86,12 +86,19 @@ function staticHandler(): Handler {
   return handler!;
 }
 
+// The one installed provider of the case at hand.
+let installed: EmailConnector;
+
 function ctxHandler(): Handler {
   let handler: Handler | null = null;
   const routing = { resolveConnectorId: async () => null, applyDevModeOverride: (m: EmailSystemMessage) => m };
   register({
     capabilities: {
-      resolveProviders: (key: string) => (key === "@cinatra-ai/host:email-routing" ? [{ impl: routing }] : []),
+      resolveProviders: (key: string) => {
+        if (key === "@cinatra-ai/host:email-routing") return [{ impl: routing }];
+        return key === "email-send" ? [{ packageName: "@example/email-provider", impl: installed }] : [];
+      },
+      resolveChosenProvider: () => ({ kind: "chosen", providerId: "@example/email-provider" }),
       registerProvider: vi.fn(),
     },
     mcp: {
@@ -107,7 +114,12 @@ function ctxHandler(): Handler {
 function useProvider(connector: EmailConnector): void {
   emailConnectorRegistry._clearForTests();
   emailConnectorRegistry.register(connector);
-  configureEmailSystem({ resolveConnectorId: async () => null, applyDevModeOverride: (m) => m });
+  installed = connector;
+  configureEmailSystem({
+    resolveConnectorId: async () => null,
+    resolveChosenConnector: () => connector,
+    applyDevModeOverride: (m) => m,
+  });
 }
 
 // The call an agent run's step sends after the host filled it from the card.

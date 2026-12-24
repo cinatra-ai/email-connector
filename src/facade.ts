@@ -6,16 +6,19 @@ import "server-only";
 // The facade is the single chokepoint every outbound email goes through:
 //
 //   caller → sendEmailThroughSystem(msg, opts)
-//     → resolve provider via routing chain
+//     → resolve provider (routing chain, else the chosen provider)
 //     → apply dev-mode override (lifted from connector-gmail to here)
 //     → delegate to provider.send(msg, opts)
 //     → return receipt
 //
-// Today the routing chain is simple — explicit `connectorId` OR the first
-// registered connector. The routing API accepts sender identity, user, and org
-// inputs so host code can implement richer policies such as sender-identity
-// object → user primary → org default → first connected. Single-provider
-// deployments can keep resolving to the first registered connector.
+// The routing rule: what the host's routing chain names (explicit
+// `connectorId`, else a sender identity: the one the call names, the user's,
+// the org's), else the provider chosen for this instance (the assigned one,
+// else the only one there is). No provider is used because it registered
+// first: with several providers and no choice the call is refused with an error
+// that tells the administrator what to do. A connector registered directly
+// (`registerEmailConnector`) is not an `email-send` provider of the host, so
+// the routing chain reaches it by its id only.
 //
 // Dev-mode override centralization: the facade owns recipient rewriting so
 // every provider receives the same sanitized message before send. This prevents
@@ -81,15 +84,19 @@ export interface EmailTransportCorrelation {
  */
 export interface EmailSystemDeps {
   /** Resolve which registered connector to use for this send. Returns null
-   *  when no explicit/identity routing step resolves — the facade then falls
-   *  back to the FIRST registered connector (the registry-fallback step lives
-   *  here, not host-side, so the host names no provider). */
+   *  when no explicit/identity routing step resolves — the facade then asks
+   *  for the chosen provider (`resolveChosenConnector`). */
   resolveConnectorId: (opts: {
     explicitConnectorId?: string;
     senderIdentityId?: string;
     userId?: string;
     orgId?: string;
   }) => Promise<string | null>;
+
+  /** The provider chosen for this instance, for a call the routing chain does
+   *  not decide. Throws an error that tells the administrator what to do when
+   *  there is none (see `./chosen-provider`). */
+  resolveChosenConnector: () => EmailConnector;
 
   /**
    * Dev-mode override: if dev mode is enabled, rewrite to/cc/bcc to the
@@ -144,8 +151,11 @@ export interface EmailSystemDeps {
 // Anchoring the deps slot on globalThis via a namespaced+versioned
 // Symbol.for() key makes the configuration visible across every
 // compilation in the same Node process.
+// The version moves with the shape of `EmailSystemDeps`: v2 also asks for the
+// chosen provider. Two builds of this package in one process then keep their
+// own slot.
 const EMAIL_SYSTEM_DEPS_KEY = Symbol.for(
-  "@cinatra-ai/email-connector:facade-deps/v1",
+  "@cinatra-ai/email-connector:facade-deps/v2",
 );
 type DepsHolder = { [k: symbol]: EmailSystemDeps | null | undefined };
 const _depsHolder = globalThis as unknown as DepsHolder;
@@ -179,19 +189,6 @@ function getDeps(): EmailSystemDeps {
   return deps;
 }
 
-/** Routing-chain fallback: the FIRST registered connector. */
-function firstRegisteredConnectorId(): string {
-  const first = emailConnectorRegistry.listAll()[0];
-  if (!first) {
-    throw new Error(
-      "@cinatra-ai/email-connector: no email connector is registered. " +
-        "A provider extension registers one behind the `email-send` capability " +
-        "from its serverEntry (or via registerEmailConnector at boot).",
-    );
-  }
-  return first.definition.connectorId;
-}
-
 function getProvider(id: string): EmailConnector {
   const connector = emailConnectorRegistry.get(id);
   if (!connector) {
@@ -208,6 +205,23 @@ function getProvider(id: string): EmailConnector {
   return connector;
 }
 
+/** The connector the routing chain names, else the one chosen for this instance. */
+async function resolveConnector(opts: {
+  connectorId?: string;
+  senderIdentityId?: string;
+  userId?: string;
+  orgId?: string;
+}): Promise<EmailConnector> {
+  const deps = getDeps();
+  const routedId = await deps.resolveConnectorId({
+    explicitConnectorId: opts.connectorId,
+    senderIdentityId: opts.senderIdentityId,
+    userId: opts.userId,
+    orgId: opts.orgId,
+  });
+  return routedId == null ? deps.resolveChosenConnector() : getProvider(routedId);
+}
+
 // ---------------------------------------------------------------------------
 // Public facade
 // ---------------------------------------------------------------------------
@@ -215,11 +229,11 @@ function getProvider(id: string): EmailConnector {
 /**
  * Send an email through the registered transport for the resolved
  * connector. Provider-agnostic — caller passes a generic
- * `EmailSystemMessage`; the facade picks the connector via routing chain
- * + applies dev-mode override + delegates.
+ * `EmailSystemMessage`; the facade picks the connector by the routing rule
+ * above + applies dev-mode override + delegates.
  *
- * Throws if (a) no email connector is registered, (b) routing chain
- * cannot resolve to a registered provider, (c) the provider's `send`
+ * Throws if (a) no email provider is installed, (b) the routing rule
+ * cannot resolve to one provider, (c) the provider's `send`
  * throws (dev-mode-misconfig / network / auth — provider-specific), (d)
  * `requireFromHonoured` is set, the message names a `fromEmail` and the
  * resolved provider does not declare `supportsCustomFrom: true`: such a
@@ -250,14 +264,13 @@ export async function sendEmailThroughSystem(
   },
 ): Promise<EmailSendReceipt> {
   const deps = getDeps();
-  const connectorId =
-    (await deps.resolveConnectorId({
-      explicitConnectorId: opts?.connectorId,
-      senderIdentityId: opts?.senderIdentityId,
-      userId: opts?.userId,
-      orgId: opts?.orgId,
-    })) ?? firstRegisteredConnectorId();
-  const connector = getProvider(connectorId);
+  const connector = await resolveConnector({
+    connectorId: opts?.connectorId,
+    senderIdentityId: opts?.senderIdentityId,
+    userId: opts?.userId,
+    orgId: opts?.orgId,
+  });
+  const connectorId = connector.definition.connectorId;
   if (
     opts?.requireFromHonoured === true &&
     typeof msg.fromEmail === "string" &&
@@ -300,7 +313,7 @@ export async function sendEmailThroughSystem(
 
 /**
  * Look for a reply on the given thread for the given recipient. Same
- * routing chain as `sendEmailThroughSystem`.
+ * routing rule as `sendEmailThroughSystem`.
  */
 export async function findReplyThroughSystem(opts: {
   providerThreadId?: string;
@@ -311,15 +324,7 @@ export async function findReplyThroughSystem(opts: {
   userId?: string;
   orgId?: string;
 }): Promise<EmailReplyMatch | null> {
-  const deps = getDeps();
-  const connectorId =
-    (await deps.resolveConnectorId({
-      explicitConnectorId: opts.connectorId,
-      senderIdentityId: opts.senderIdentityId,
-      userId: opts.userId,
-      orgId: opts.orgId,
-    })) ?? firstRegisteredConnectorId();
-  const connector = getProvider(connectorId);
+  const connector = await resolveConnector(opts);
   return connector.findReply({
     providerThreadId: opts.providerThreadId,
     recipientEmail: opts.recipientEmail,
