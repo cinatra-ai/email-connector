@@ -24,7 +24,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
-- A send or reply lookup that no connector id and no sender identity decides now uses the provider assigned to the `email-send` capability, else the only installed one, never the first registered; with several providers and no assignment it is refused and nothing is sent (0.1.6)
+- A send or reply lookup that no connector id and no sender identity decides now uses the provider assigned to the `email-send` capability, else the only installed one, never the first registered; with several providers and no assignment it is refused and nothing is sent; a send hands the sending provider's package to the sent-email writer, a reply lookup takes it back, and a lookup by a connector id that several providers share is refused without it (0.1.6)
 - fix(facade): admit the test-delivery send correlation (`submissionId` / `draftId`) on `EmailTransportCorrelation` so it threads type-safely to the sent-email object writer for crash reconciliation (#35)
 - ci: add truthful-attribution-gate (WARN / advisory mode) (#14)
 - ci: adopt the reusable extension->host IoC conformance gate (org-wide rollout) (#15)

@@ -71,7 +71,7 @@ function activate(state: {
 }) {
   const tools = new Map<string, Handler>();
   const registered = new Map<string, { sendEmail: (m: unknown, opts: unknown) => Promise<unknown> }>();
-  const saved: { routing: { connectorId: string } }[] = [];
+  const saved: { routing: { connectorId: string; providerPackageName?: string } }[] = [];
   const resolveChosenProvider = vi.fn((_capability: string) => {
     if (state.answer) return state.answer;
     if (state.providers.length === 0) return { kind: "none" };
@@ -86,7 +86,7 @@ function activate(state: {
     resolveConnectorId: async (opts: { explicitConnectorId?: string; senderIdentityId?: string }) =>
       opts.explicitConnectorId ?? state.identities?.[opts.senderIdentityId ?? ""] ?? null,
     applyDevModeOverride: (m: unknown) => m,
-    saveSentEmailObject: async (input: { routing: { connectorId: string } }) => {
+    saveSentEmailObject: async (input: { routing: { connectorId: string; providerPackageName?: string } }) => {
       saved.push(input);
     },
   };
@@ -135,10 +135,18 @@ describe("a call that names no connector and no sender uses the provider the hos
     expect(saved.map((s) => s.routing.connectorId)).toEqual([TWO, TWO, TWO]);
   });
 
-  it("two packages that share a connector id: the assigned package is used", async () => {
-    activate({ providers: [provider(ONE, "same"), provider(TWO, "same")], assigned: TWO });
+  it("two packages that share a connector id: the assigned package sends, and the reply lookup reaches it", async () => {
+    const state = { providers: [provider(ONE, "same"), provider(TWO, "same")], assigned: TWO };
+    const { saved } = activate(state);
     await sendEmailThroughSystem(message);
-    expect(used).toEqual([`send:${TWO}`]);
+    const { connectorId, providerPackageName } = saved[0].routing;
+    expect({ connectorId, providerPackageName }).toEqual({ connectorId: "same", providerPackageName: TWO });
+
+    // The assignment changes after the send; the lookup still asks the sender.
+    state.assigned = ONE;
+    await findReplyThroughSystem({ ...lookup, connectorId, providerPackageName });
+    await findReplyThroughSystem({ ...lookup, providerPackageName });
+    expect(used).toEqual([`send:${TWO}`, `reply:${TWO}`, `reply:${TWO}`]);
   });
 
   it("a changed assignment takes effect on the next call", async () => {
@@ -244,11 +252,52 @@ describe("a call that names a connector or a sender identity uses that one", () 
   });
 });
 
+describe("a reply lookup asks the provider that sent, or no provider", () => {
+  const shared = () => [provider(ONE, "same"), provider(TWO, "same")];
+
+  it("a shared connector id without the provider package is refused: no mailbox is asked", async () => {
+    activate({ providers: shared(), assigned: TWO, identities: { "identity-1": "same" } });
+    const refusal =
+      `${PREFIX} several email providers share the connector id "same" and the reply lookup ` +
+      "does not say which one sent. Pass the provider package that sent, or keep only one of them active.";
+    await expect(findReplyThroughSystem({ ...lookup, connectorId: "same" })).rejects.toThrow(refusal);
+    await expect(findReplyThroughSystem({ ...lookup, senderIdentityId: "identity-1" })).rejects.toThrow(refusal);
+    expect(used).toEqual([]);
+  });
+
+  it("a send by a shared connector id records the package that did send", async () => {
+    const { saved } = activate({ providers: shared(), assigned: TWO });
+    await sendEmailThroughSystem(message, { connectorId: "same" });
+    const { providerPackageName } = saved[0].routing;
+    await findReplyThroughSystem({ ...lookup, connectorId: "same", providerPackageName });
+    expect(used).toEqual([`send:${providerPackageName}`, `reply:${providerPackageName}`]);
+  });
+
+  it("the provider that sent is no longer active: refused, the other one is not asked", async () => {
+    activate({ providers: [provider(ONE, "same")] });
+    await expect(
+      findReplyThroughSystem({ ...lookup, connectorId: "same", providerPackageName: GONE }),
+    ).rejects.toThrow(
+      `${PREFIX} the email provider "${GONE}" that sent is not among the active providers of the ` +
+        '"email-send" capability. An administrator must activate that provider extension again.',
+    );
+    expect(used).toEqual([]);
+  });
+
+  it("a provider package and a connector id that do not belong together are refused", async () => {
+    activate({ providers: [provider(ONE), provider(TWO)] });
+    await expect(
+      findReplyThroughSystem({ ...lookup, connectorId: ONE, providerPackageName: TWO }),
+    ).rejects.toThrow(`${PREFIX} the email provider "${TWO}" does not have the connector id "${ONE}".`);
+    expect(used).toEqual([]);
+  });
+});
+
 describe("an older build of this package in the same process", () => {
   const OLD_SLOT = Symbol.for("@cinatra-ai/email-connector:facade-deps/v1");
   const slots = globalThis as unknown as Record<symbol, unknown>;
 
-  it("neither build reads the routing the other one stored", async () => {
+  it("each build keeps its own facade dependency slot (the provider registry stays shared)", async () => {
     const before = slots[OLD_SLOT];
     const old = { resolveConnectorId: async () => "old", applyDevModeOverride: (m: unknown) => m };
     try {

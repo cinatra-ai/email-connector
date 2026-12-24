@@ -28,7 +28,7 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailSystemMessage } from "./contract";
-import { EMAIL_SEND_CAPABILITY, isEmailConnector, resolveChosenEmailConnector } from "./chosen-provider";
+import { emailProviderEntries, resolveChosenEmailConnector } from "./chosen-provider";
 import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 import {
   EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
@@ -77,11 +77,8 @@ export function register(ctx: RegisterContext): void {
     resolveChosenConnector: () => resolveChosenEmailConnector(ctx.capabilities),
     // Lazy capability-provider source: providers that registered behind the
     // `email-send` capability surface to both registry read paths.
-    resolveConnectorProviders: () =>
-      ctx.capabilities
-        .resolveProviders(EMAIL_SEND_CAPABILITY)
-        .map((p) => p.impl)
-        .filter(isEmailConnector),
+    resolveConnectorProviders: () => emailProviderEntries(ctx.capabilities).map((e) => e.connector),
+    resolveProviderEntries: () => emailProviderEntries(ctx.capabilities),
   };
   // The routing service's writer takes the msg/receipt as `unknown` (the host
   // service contract is shape-agnostic), so the facade's typed input is

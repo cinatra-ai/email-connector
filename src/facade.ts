@@ -32,6 +32,7 @@ import type {
   EmailSystemMessage,
 } from "./contract";
 import { emailConnectorRegistry } from "./registry";
+import { EMAIL_PROVIDER_ERRORS, type EmailProviderEntry } from "./chosen-provider";
 
 // ---------------------------------------------------------------------------
 // Host-side persistence hooks (DI — host injects via configureEmailSystem)
@@ -118,6 +119,13 @@ export interface EmailSystemDeps {
     receipt: EmailSendReceipt;
     routing: {
       connectorId: string;
+      /**
+       * The package the sending provider registered under. Two providers may
+       * share a connector id; this names the one that sent, and a reply lookup
+       * takes it back (`findReplyThroughSystem`). Absent for a connector
+       * registered directly.
+       */
+      providerPackageName?: string;
       senderIdentityId?: string;
       userId?: string;
       orgId?: string;
@@ -139,6 +147,12 @@ export interface EmailSystemDeps {
    * provider package, and a capability teardown is reflected immediately.
    */
   resolveConnectorProviders?: () => readonly EmailConnector[];
+
+  /**
+   * OPTIONAL: the same live providers with the package each registered under,
+   * read to record which provider sent and to reach it again.
+   */
+  resolveProviderEntries?: () => readonly EmailProviderEntry[];
 }
 
 // CROSS-COMPILATION SINGLETON: same hazard as emailConnectorRegistry —
@@ -205,21 +219,70 @@ function getProvider(id: string): EmailConnector {
   return connector;
 }
 
-/** The connector the routing chain names, else the one chosen for this instance. */
-async function resolveConnector(opts: {
+type RoutingInput = {
   connectorId?: string;
   senderIdentityId?: string;
   userId?: string;
   orgId?: string;
-}): Promise<EmailConnector> {
-  const deps = getDeps();
-  const routedId = await deps.resolveConnectorId({
+};
+
+/** The live providers with their packages. A broken provider source gives none,
+ *  as in the registry: it must not take down a direct registration. */
+function providerEntries(): readonly EmailProviderEntry[] {
+  const resolve = getDeps().resolveProviderEntries;
+  if (!resolve) return [];
+  try {
+    return resolve();
+  } catch {
+    return [];
+  }
+}
+
+/** The connector id the host's routing chain names, or null. */
+function routedConnectorId(opts: RoutingInput): Promise<string | null> {
+  return getDeps().resolveConnectorId({
     explicitConnectorId: opts.connectorId,
     senderIdentityId: opts.senderIdentityId,
     userId: opts.userId,
     orgId: opts.orgId,
   });
-  return routedId == null ? deps.resolveChosenConnector() : getProvider(routedId);
+}
+
+/** The connector the routing chain names, else the one chosen for this instance. */
+async function resolveConnector(opts: RoutingInput): Promise<EmailConnector> {
+  const routedId = await routedConnectorId(opts);
+  return routedId == null ? getDeps().resolveChosenConnector() : getProvider(routedId);
+}
+
+/**
+ * The connector to ask for a reply. The provider package that sent decides,
+ * when the call names it. Without it the routing rule of a send applies, except
+ * that an id shared by several providers is refused: the lookup would read a
+ * mailbox that may not be the one that sent.
+ */
+async function resolveReplyConnector(
+  opts: RoutingInput & { providerPackageName?: string },
+): Promise<EmailConnector> {
+  const deps = getDeps();
+  const entries = providerEntries();
+  const sender = opts.providerPackageName;
+  if (sender) {
+    const entry = entries.find((e) => e.packageName === sender);
+    if (!entry) throw new Error(EMAIL_PROVIDER_ERRORS.senderNotActive(sender));
+    if (opts.connectorId && entry.connector.definition.connectorId !== opts.connectorId) {
+      throw new Error(EMAIL_PROVIDER_ERRORS.senderIdMismatch(sender, opts.connectorId));
+    }
+    return entry.connector;
+  }
+  const routedId = await routedConnectorId(opts);
+  if (routedId == null) return deps.resolveChosenConnector();
+  const connector = getProvider(routedId);
+  const sharing = entries.filter((e) => e.connector.definition.connectorId === routedId);
+  // A direct registration wins its id in the registry, so it is not one of them.
+  if (sharing.length > 1 && sharing.some((e) => e.connector === connector)) {
+    throw new Error(EMAIL_PROVIDER_ERRORS.sharedConnectorId(routedId));
+  }
+  return connector;
 }
 
 // ---------------------------------------------------------------------------
@@ -271,6 +334,7 @@ export async function sendEmailThroughSystem(
     orgId: opts?.orgId,
   });
   const connectorId = connector.definition.connectorId;
+  const providerPackageName = providerEntries().find((e) => e.connector === connector)?.packageName;
   if (
     opts?.requireFromHonoured === true &&
     typeof msg.fromEmail === "string" &&
@@ -293,6 +357,7 @@ export async function sendEmailThroughSystem(
       receipt,
       routing: {
         connectorId,
+        ...(providerPackageName ? { providerPackageName } : {}),
         senderIdentityId: opts?.senderIdentityId,
         userId: opts?.userId,
         orgId: opts?.orgId,
@@ -312,19 +377,22 @@ export async function sendEmailThroughSystem(
 }
 
 /**
- * Look for a reply on the given thread for the given recipient. Same
- * routing rule as `sendEmailThroughSystem`.
+ * Look for a reply on the given thread for the given recipient. Pass the
+ * `providerPackageName` the send recorded to reach the provider that sent;
+ * without it the routing rule of `sendEmailThroughSystem` applies, and a
+ * connector id that several providers share is refused.
  */
 export async function findReplyThroughSystem(opts: {
   providerThreadId?: string;
   recipientEmail: string;
   sentAfter?: string;
   connectorId?: string;
+  providerPackageName?: string;
   senderIdentityId?: string;
   userId?: string;
   orgId?: string;
 }): Promise<EmailReplyMatch | null> {
-  const connector = await resolveConnector(opts);
+  const connector = await resolveReplyConnector(opts);
   return connector.findReply({
     providerThreadId: opts.providerThreadId,
     recipientEmail: opts.recipientEmail,

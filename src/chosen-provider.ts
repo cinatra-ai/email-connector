@@ -24,6 +24,10 @@ export type EmailCapabilitiesPort = {
   ): { kind: "chosen"; providerId: string } | { kind: "none" } | { kind: "ambiguous" };
 };
 
+/** A live `email-send` provider with the package it registered under: the one
+ *  reference that tells two providers apart when they share a connector id. */
+export type EmailProviderEntry = { packageName: string; connector: EmailConnector };
+
 const ERROR_PREFIX = "@cinatra-ai/email-connector:";
 
 export const EMAIL_PROVIDER_ERRORS = {
@@ -45,6 +49,15 @@ export const EMAIL_PROVIDER_ERRORS = {
     `${ERROR_PREFIX} the chosen email provider "${providerId}" does not implement the ` +
     `email provider contract (missing: ${missing.join(", ")}). ` +
     `An administrator must update that provider extension or choose another email provider.`,
+  sharedConnectorId: (connectorId: string) =>
+    `${ERROR_PREFIX} several email providers share the connector id "${connectorId}" and the reply ` +
+    `lookup does not say which one sent. Pass the provider package that sent, or keep only one of them active.`,
+  senderNotActive: (providerPackageName: string) =>
+    `${ERROR_PREFIX} the email provider "${providerPackageName}" that sent is not among the active ` +
+    `providers of the "${EMAIL_SEND_CAPABILITY}" capability. ` +
+    `An administrator must activate that provider extension again.`,
+  senderIdMismatch: (providerPackageName: string, connectorId: string) =>
+    `${ERROR_PREFIX} the email provider "${providerPackageName}" does not have the connector id "${connectorId}".`,
 } as const;
 
 /** The contract members an implementation lacks. A capability impl is `unknown`
@@ -69,6 +82,13 @@ function missingMembers(impl: unknown): string[] {
 
 export function isEmailConnector(impl: unknown): impl is EmailConnector {
   return missingMembers(impl).length === 0;
+}
+
+/** The live, well-shaped `email-send` providers with their package names. */
+export function emailProviderEntries(capabilities: EmailCapabilitiesPort): EmailProviderEntry[] {
+  return capabilities
+    .resolveProviders(EMAIL_SEND_CAPABILITY)
+    .flatMap(({ packageName, impl }) => (isEmailConnector(impl) ? [{ packageName, connector: impl }] : []));
 }
 
 /**
