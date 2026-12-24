@@ -18,6 +18,7 @@ Install: this connector is a peer dependency resolved by the Cinatra host applic
 - Rewrite every recipient to a single override address in development so tests never reach real inboxes
 - Persist a sent-email record after delivery for audit; failure is logged and never fails the send
 - Find the reply to an email Cinatra has previously sent on a given thread
+- Tell an agent, through the read-only `email_replies_check` MCP tool, which of up to 50 recipients have answered since a given time; when the mailbox cannot be read, it says so instead of reporting no answer
 - Expose an `email_send` MCP tool that resolves the trusted actor from the run context, not from tool input
 - On an agent run, send each approved email as approved: the call names the item, and Cinatra fills the recipient, subject and body from the publish card, where each recipient record carries the `artifactId` of its email, and the sender from the card's `senderEmail` row
 - Send from a named sender address only when the acting person's mailbox can send from it; otherwise refuse and send nothing

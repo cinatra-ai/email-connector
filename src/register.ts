@@ -14,7 +14,8 @@
 // ports: `ctx.mcp.registerTool` registers the tool, `ctx.authSession` resolves
 // the trusted actor, and delivery flows through the provider-neutral facade.
 // Beside it, the read tool `email_sender_addresses_list` (cinatra#6461) gives a
-// step of an agent's own flow the addresses the person may send from.
+// step of an agent's own flow the addresses the person may send from, and
+// `email_replies_check` (cinatra#6836) tells it who has answered since a time.
 //
 // SDK imports here are TYPE-ONLY (host-peer value-import gate): the host
 // routing impls arrive as DATA through `ctx.capabilities`.
@@ -33,6 +34,12 @@ import {
   emailSenderAddressesInputSchema,
   listEmailSenderAddresses,
 } from "./mcp/sender-addresses-tool";
+import {
+  EMAIL_REPLIES_CHECK_TOOL_DESCRIPTION,
+  checkEmailReplies,
+  emailRepliesCheckInputSchema,
+  requireEmailRepliesCheckEntries,
+} from "./mcp/replies-check-tool";
 
 // The host's tool registry reads a registration's `passthroughStep` (whether a
 // flow step may call the tool without a model, cinatra#3745) on this road too;
@@ -143,6 +150,38 @@ export function register(ctx: RegisterContext): void {
         );
       }
       return listEmailSenderAddresses(deps.resolveConnectorProviders?.() ?? [], userId);
+    },
+  });
+
+  // cinatra#6836: whether recipients have answered since a given time, for a
+  // step of an agent's own flow. It reads the acting person's mailbox only and
+  // decides nothing about what an answer means.
+  ctx.mcp.registerTool({
+    name: "email_replies_check",
+    description: EMAIL_REPLIES_CHECK_TOOL_DESCRIPTION,
+    inputSchema: emailRepliesCheckInputSchema,
+    outward: "none",
+    passthroughStep: "read",
+    annotations: {
+      title: "Check whether recipients have answered",
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: true,
+    },
+    handler: async (rawInput) => {
+      const entries = requireEmailRepliesCheckEntries(rawInput);
+      const actor = await ctx.authSession.getActor();
+      const userId = nonEmpty(actor?.userId);
+      if (!userId) {
+        throw new Error(
+          "email_replies_check: the request carries no acting person, so no mailbox is read.",
+        );
+      }
+      return checkEmailReplies(deps.resolveConnectorProviders?.() ?? [], entries, {
+        userId,
+        orgId: nonEmpty(actor?.organizationId),
+      });
     },
   });
 
