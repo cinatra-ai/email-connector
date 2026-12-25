@@ -156,6 +156,10 @@ function getDeps(): EmailSystemDeps {
 // Public facade
 // ---------------------------------------------------------------------------
 
+/** The provider's receipt. `notRead` names other providers that could not be read
+ *  and may own the sender address too; it is absent when there are none. */
+export type EmailSendResult = EmailSendReceipt & { notRead?: string[] };
+
 /**
  * Send an email from the provider that owns its sender address.
  *
@@ -182,7 +186,7 @@ export async function sendEmailThroughSystem(
      */
     correlation?: EmailTransportCorrelation;
   },
-): Promise<EmailSendReceipt> {
+): Promise<EmailSendResult> {
   const deps = getDeps();
   const { userId, orgId } = opts ?? {};
   if (!userId) {
@@ -192,7 +196,7 @@ export async function sendEmailThroughSystem(
     );
   }
   const providers = await deps.readProviders({ userId, orgId });
-  const { provider, fromEmail } = chooseSender(providers, {
+  const { provider, fromEmail, notRead } = chooseSender(providers, {
     fromEmail: msg.fromEmail,
     connectorId: opts?.connectorId,
     addressRequired: opts?.addressRequired,
@@ -221,5 +225,5 @@ export async function sendEmailThroughSystem(
     });
   }
 
-  return receipt;
+  return notRead.length > 0 ? { ...receipt, notRead } : receipt;
 }

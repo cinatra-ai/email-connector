@@ -142,10 +142,11 @@ function expectSent(by: string, address: string): void {
   ]);
 }
 const sends =
-  (from: string | undefined, by: string, call: Record<string, unknown> = {}, address = from) =>
+  (from: string | undefined, by: string, call: Record<string, unknown> = {}, address = from, notRead?: string[]) =>
   async (send: Handler) => {
-    await send({ ...MAIL, ...(from === undefined ? {} : { fromEmail: from }), ...call });
+    const result = (await send({ ...MAIL, ...(from === undefined ? {} : { fromEmail: from }), ...call })) as Record<string, unknown>;
     expectSent(by, address!);
+    expect(((result.structuredContent ?? result) as { notRead?: string[] }).notRead).toEqual(notRead);
   };
 const refuses = (from: string | undefined, reason: string, call: Record<string, unknown> = {}) => async (send: Handler) => {
   await expect(send({ ...MAIL, ...(from === undefined ? {} : { fromEmail: from }), ...call })).rejects.toThrow(reason);
@@ -189,10 +190,19 @@ describe("the owner of the sender address sends", () => {
       refuses("ada@example.com", "mailbox, which sends from ada@example.com, is not connected"),
     );
   });
-  describe("a mailbox that cannot be read is named, and the service does not take its place", () => {
+  describe("a mailbox that cannot be read is named when nobody else is known to own the address", () => {
+    each(() => [mailbox({ status: "fails" }), service()], refuses("ada@example.com", "mailbox could not be read"));
+  });
+  describe("a known owner sends beside a provider that cannot be read, and the result names that one", () => {
     each(
-      () => [mailbox({ status: "fails" }), service("ada@example.com")],
-      refuses("ada@example.com", "mailbox could not be read"),
+      () => [mailbox(), provider(OTHER_MAILBOX, "user", "x@example.com", { status: "fails" }), service("s@example.com", { status: "fails" })],
+      sends("ada@example.com", MAILBOX, RUN_ITEM, "ada@example.com", ["other-mailbox", "service"]),
+    );
+  });
+  describe("two known owners stay two, also beside a provider that cannot be read", () => {
+    each(
+      () => [mailbox(), provider(OTHER_MAILBOX, "user", "ada@example.com"), service("s@example.com", { status: "fails" })],
+      refuses("ada@example.com", "mailbox and other-mailbox both send from ada@example.com"),
     );
   });
 });
@@ -292,7 +302,7 @@ describe("what is known about a provider decides", () => {
                   // Beside another owner of the same kind.
                   const besidePeer = {
                     owns: refuses(from, `asked and peer both send from ${from}`),
-                    "may own": refuses(from, "asked could not be read"),
+                    "may own": sends(from, PEER, {}, from, ["asked"]),
                     no: sends(from, PEER),
                     "off, known": sends(from, PEER),
                     off: sends(from, PEER),
@@ -300,8 +310,10 @@ describe("what is known about a provider decides", () => {
                   await ask([asked, provider(PEER, kind, from)], from, besidePeer);
 
                   // Beside an owner of the other kind: the mailbox comes first.
-                  const byNext = sends(from, NEXT);
-                  const besideNext = kind === "instance" ? byNext : relation === "owns" || relation === "may own" ? alone : byNext;
+                  const besideNext =
+                    kind === "user" && relation === "owns"
+                      ? alone
+                      : sends(from, NEXT, {}, from, relation === "may own" ? ["asked"] : undefined);
                   await ask([asked, provider(NEXT, otherKind, from)], from, besideNext);
                 }
 
@@ -324,7 +336,7 @@ describe("what is known about a provider decides", () => {
     expect(rows.reduce((sum, n) => sum + n)).toBe(3 * 2 * 2 * 3);
   });
 
-  it("naming the provider that owns the address passes one that could not be read", async () => {
+  it("a call that names the owner asks no other provider, so none is reported", async () => {
     const list = [provider(ASKED, "user", OWN, { aliases: "fails" }), provider(PEER, "user", ALIAS)];
     await ask(list, ALIAS, sends(ALIAS, PEER, { connectorId: "peer" }));
   });

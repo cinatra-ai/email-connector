@@ -13,7 +13,12 @@ export type SenderRequest = {
   addressRequired?: boolean;
 };
 
-export type ChosenSender = { provider: PersonsEmailProvider; fromEmail: string };
+export type ChosenSender = {
+  provider: PersonsEmailProvider;
+  fromEmail: string;
+  /** Names of other providers that could not be read and may own the address too. */
+  notRead: string[];
+};
 
 const NOTHING_SENT = "No email was sent:";
 
@@ -51,14 +56,16 @@ function chooseWithoutAddress(
   if (!fromEmail) {
     throw new Error(`${NOTHING_SENT} ${nameOf(provider)} does not say which address is its own. Name the address to send from.`);
   }
-  return { provider, fromEmail };
+  return { provider, fromEmail, notRead: [] };
 }
 
 /**
  * The provider that sends and the address it sends from.
  *
  * A personal mailbox comes before a sending service that owns the same address,
- * because only the mailbox receives the answers. A setting that names a provider
+ * because only the mailbox receives the answers. A known owner sends also when
+ * another provider could not be read: the mail leaves from its right address, and
+ * one provider that is down does not stop the others. A setting that names a provider
  * for this category will decide before that order: this function is its place.
  */
 export function chooseSender(providers: readonly PersonsEmailProvider[], request: SenderRequest): ChosenSender {
@@ -77,19 +84,19 @@ export function chooseSender(providers: readonly PersonsEmailProvider[], request
   const holds = (provider: PersonsEmailProvider) => provider.addresses.has(key);
   const mayHold = (provider: PersonsEmailProvider) =>
     provider.state !== "not_connected" && !provider.addressesComplete && !holds(provider);
+  const unread = candidates.filter(mayHold);
   const ranks = [candidates.filter(isPersonalMailbox), candidates.filter((provider) => !isPersonalMailbox(provider))];
   for (const rank of ranks) {
     const owners = rank.filter((provider) => provider.state === "connected" && holds(provider));
     if (owners.length > 1) {
       throw new Error(`${NOTHING_SENT} ${namesOf(owners)} both send from ${address}. Name one of them.`);
     }
-    // One that could not be read may own the address too: then there are two
-    // owners, or the next kind would take its place.
-    const unread = rank.filter(mayHold);
-    if (unread.length > 0) {
-      throw new Error(`${NOTHING_SENT} it is not known whether ${namesOf(unread)} sends from ${address}. ${unreadable(unread)}`);
+    if (owners.length === 1) {
+      return { provider: owners[0], fromEmail: owners[0].addresses.get(key)!, notRead: unread.map(nameOf).sort() };
     }
-    if (owners.length === 1) return { provider: owners[0], fromEmail: owners[0].addresses.get(key)! };
+  }
+  if (unread.length > 0) {
+    throw new Error(`${NOTHING_SENT} it is not known whether ${namesOf(unread)} sends from ${address}. ${unreadable(unread)}`);
   }
 
   const disconnected = candidates.filter((provider) => provider.state === "not_connected" && holds(provider));
