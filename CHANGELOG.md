@@ -38,4 +38,4 @@ project's merged pull request and release-tag history.
 - chore: add cinatra.vendor and displayName connector metadata (#27)
 - chore(deps): declare cinatra.consumes for closure-gate enrollment (#28)
 - The connector declares the start of the names of its tools, `email_`, as `cinatra.mcpPrimitivePrefixes` in its manifest, so the manifest says which tool it provides; no behaviour changes (0.1.5)
-- fix(send): the owner of the sender address sends, for the acting person and with the host's access rule; the order in which providers were installed decides nothing, and without a single owner nothing is sent. Needs SDK ABI 2.18.0. The unused provider registry, `findReplyThroughSystem`, the `email-system` capability and the `senderIdentityId` input are gone (cinatra#7121)
+- fix(send): the owner of the sender address sends, for the acting person and with the host's access rule; the order in which providers were installed decides nothing, and without a single owner nothing is sent. Needs SDK ABI 2.18.0. The unused provider registry, `findReplyThroughSystem`, the `email-system` capability and the `senderIdentityId` input are gone
