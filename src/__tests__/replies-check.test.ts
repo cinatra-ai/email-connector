@@ -85,11 +85,14 @@ type Registered = Record<string, unknown> & {
 
 function registerWith(
   providers: unknown[],
-  actor: { userId?: string } | null = { userId: "u1" },
-  resolveConnectorId = async (opts: { explicitConnectorId?: string }) => opts.explicitConnectorId ?? null,
+  actor: { userId?: string; organizationId?: string } | null = { userId: "u1", organizationId: "o1" },
+  closed: string[] = [],
 ): Registered {
   const tools: Array<Record<string, unknown>> = [];
-  const routing = { resolveConnectorId, applyDevModeOverride: vi.fn() };
+  const routing = { applyDevModeOverride: vi.fn() };
+  const mayUseConnector = async ({ packageName }: { packageName: string }) => ({
+    allowed: !closed.includes(packageName),
+  });
   const ctx = {
     capabilities: {
       resolveProviders: (key: string) =>
@@ -97,7 +100,9 @@ function registerWith(
           ? [{ impl: routing }]
           : key === "email-send"
             ? providers.map((impl, index) => ({ packageName: `provider-${index}`, impl }))
-            : [],
+            : key === "@cinatra-ai/host:connector-access"
+              ? [{ impl: { mayUseConnector } }]
+              : [],
       registerProvider: vi.fn(),
     },
     mcp: { registerTool: (registration: Record<string, unknown>) => void tools.push(registration) },
@@ -222,7 +227,7 @@ describe("email_replies_check: the answers", () => {
 
   it("cannot tell when no provider is installed", async () => {
     expect(await registerWith([]).handler({ entries: [entry("ada@example.org")] })).toMatchObject({
-      items: [{ answer: "cannot_tell", reason: "No email provider is installed." }],
+      items: [{ answer: "cannot_tell", reason: "There is no email provider this person can use." }],
     });
   });
 
@@ -305,16 +310,24 @@ describe("email_replies_check: the answers", () => {
     expect(result).toMatchObject({ items: [{ answer: "cannot_tell" }] });
   });
 
-  it("asks the checked mailbox itself, whatever the host's routing says", async () => {
+  it("asks the mailbox itself, also when a sending service has the same address", async () => {
     const sendOnly = mailbox("send-only", { scope: "instance" });
     const gmail = mailbox("gmail", { mails: [{ from: "ada@example.org" }] });
-    for (const routed of [null, "send-only"]) {
-      const tool = registerWith([sendOnly, gmail], { userId: "u1" }, async () => routed);
-      expect(await tool.handler({ entries: [entry("ada@example.org")] })).toMatchObject({
-        items: [{ answer: "answered", answeredAt: ANSWERED_AT }],
-      });
-    }
+    const tool = registerWith([sendOnly, gmail]);
+    expect(await tool.handler({ entries: [entry("ada@example.org")] })).toMatchObject({
+      items: [{ answer: "answered", answeredAt: ANSWERED_AT }],
+    });
     expect(sendOnly.findReply).not.toHaveBeenCalled();
+  });
+
+  it("does not read a mailbox whose provider the person may not use (cinatra#7121)", async () => {
+    const closed = mailbox("closed", { mails: [{ from: "ada@example.org" }] });
+    const tool = registerWith([closed], undefined, ["provider-0"]);
+    expect(await tool.handler({ entries: [entry("ada@example.org")] })).toMatchObject({
+      items: [{ answer: "cannot_tell", reason: "There is no email provider this person can use." }],
+    });
+    expect(closed.getStatus).not.toHaveBeenCalled();
+    expect(closed.findReply).not.toHaveBeenCalled();
   });
 
   it("answers all of 50 entries, in their order", async () => {

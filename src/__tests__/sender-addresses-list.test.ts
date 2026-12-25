@@ -41,14 +41,14 @@ type Registered = {
 
 function registerWith(providers: unknown[], actor: { userId?: string } | null): Registered {
   const tools: Array<Record<string, unknown>> = [];
-  const routing = { resolveConnectorId: vi.fn(), applyDevModeOverride: vi.fn() };
+  const routing = { applyDevModeOverride: vi.fn() };
   const ctx = {
     capabilities: {
       resolveProviders: (key: string) =>
         key === "@cinatra-ai/host:email-routing"
           ? [{ impl: routing }]
           : key === "email-send"
-            ? providers.map((impl) => ({ impl }))
+            ? providers.map((impl, index) => ({ packageName: `provider-${index}`, impl }))
             : [],
       registerProvider: vi.fn(),
     },

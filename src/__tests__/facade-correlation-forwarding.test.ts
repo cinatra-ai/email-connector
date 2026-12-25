@@ -8,7 +8,6 @@ import {
   sendEmailThroughSystem,
   type EmailSystemDeps,
 } from "../facade";
-import { emailConnectorRegistry } from "../registry";
 import type { EmailConnector, EmailSendReceipt } from "../contract";
 
 const RECEIPT: EmailSendReceipt = {
@@ -33,12 +32,23 @@ function fakeConnector(): EmailConnector {
   };
 }
 
+const ADDRESS = "me@example.com";
+const readProviders: EmailSystemDeps["readProviders"] = async () => [
+  {
+    packageName: "@example/fakemail",
+    connector: fakeConnector(),
+    state: "connected",
+    accountEmail: ADDRESS,
+    addresses: new Map([[ADDRESS, ADDRESS]]),
+  },
+];
+
 // Capture what the host writer receives.
 const saveCalls: Array<Record<string, unknown>> = [];
 
 function baseDeps(): EmailSystemDeps {
   return {
-    resolveConnectorId: async () => "fakemail",
+    readProviders,
     applyDevModeOverride: (msg) => msg,
     saveSentEmailObject: async (input) => {
       saveCalls.push(input as unknown as Record<string, unknown>);
@@ -47,8 +57,6 @@ function baseDeps(): EmailSystemDeps {
 }
 
 beforeEach(() => {
-  emailConnectorRegistry._clearForTests();
-  emailConnectorRegistry.register(fakeConnector());
   saveCalls.length = 0;
   configureEmailSystem(baseDeps());
 });
@@ -113,13 +121,13 @@ describe("sendEmailThroughSystem — correlation forwarding (cinatra#1456)", () 
 
   it("still returns the receipt when no writer is wired (older host)", async () => {
     configureEmailSystem({
-      resolveConnectorId: async () => "fakemail",
+      readProviders,
       applyDevModeOverride: (msg) => msg,
       // saveSentEmailObject absent.
     });
     const receipt = await sendEmailThroughSystem(
       { to: ["a@b.c"], subject: "s", textBody: "t" },
-      { correlation: { campaignId: "camp-1" } },
+      { userId: "u-1", correlation: { campaignId: "camp-1" } },
     );
     expect(receipt).toEqual(RECEIPT);
   });

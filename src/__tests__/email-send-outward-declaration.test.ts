@@ -46,7 +46,7 @@ function staticRegistration(): Registered {
 
 function ctxRegistration(): Registered {
   const tools: Array<Record<string, unknown>> = [];
-  const routing = { resolveConnectorId: vi.fn(), applyDevModeOverride: vi.fn() };
+  const routing = { applyDevModeOverride: vi.fn() };
   const ctx = {
     capabilities: {
       resolveProviders: (key: string) => (key === "@cinatra-ai/host:email-routing" ? [{ impl: routing }] : []),

@@ -46,7 +46,7 @@ describe("email_send static handler — trusted actor resolution", () => {
     expect(opts.orgId).toBe("o-456");
   });
 
-  it("treats blank resolved ids as absent (no doomed ownerId='' lookup)", async () => {
+  it("treats blank resolved ids as absent (a call without a person)", async () => {
     const captured: Captured[] = [];
     const resolveActor: EmailSendActorResolver = async () => ({ userId: "   ", orgId: "" });
     registerEmailPrimitives(recordingServer(captured) as never, resolveActor);
@@ -65,7 +65,7 @@ describe("email_send static handler — trusted actor resolution", () => {
     expect(opts.orgId).toBeUndefined();
   });
 
-  it("a call without a sender passes exactly the message and routing it passed before (cinatra#4860)", async () => {
+  it("a call without a sender passes the message as given and may leave the address out (cinatra#4860)", async () => {
     const captured: Captured[] = [];
     registerEmailPrimitives(recordingServer(captured) as never, async () => ({ userId: "u-1", orgId: "o-1" }));
     await captured[0].handler(baseInput, {});
@@ -81,7 +81,7 @@ describe("email_send static handler — trusted actor resolution", () => {
         fromName: undefined,
         fromEmail: undefined,
       },
-      { connectorId: undefined, senderIdentityId: undefined, userId: "u-1", orgId: "o-1" },
+      { userId: "u-1", orgId: "o-1", addressRequired: false },
     ]);
   });
 });
