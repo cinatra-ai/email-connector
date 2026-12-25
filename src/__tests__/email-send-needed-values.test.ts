@@ -35,7 +35,7 @@ function staticHandler(): Handler {
 
 function ctxHandler(): Handler {
   let handler: Handler | undefined;
-  const routing = { resolveConnectorId: vi.fn(), applyDevModeOverride: vi.fn() };
+  const routing = { applyDevModeOverride: vi.fn() };
   register({
     capabilities: {
       resolveProviders: (key: string) => (key === "@cinatra-ai/host:email-routing" ? [{ impl: routing }] : []),
@@ -74,7 +74,7 @@ const CHAT_TRANSPORT_CALL = [
     fromName: "Sender",
     fromEmail: undefined,
   },
-  { connectorId: "conn-1", senderIdentityId: undefined, userId: "u-1", orgId: "o-1" },
+  { connectorId: "conn-1", userId: "u-1", orgId: "o-1", addressRequired: false },
 ];
 
 describe("email_send needs a recipient, a subject and a body, whoever calls (cinatra#4860)", () => {

@@ -5,6 +5,11 @@
 
 import { z } from "zod";
 
+export const EMAIL_SEND_TOOL_DESCRIPTION =
+  "Send a single email. The sender address decides which provider sends it: the acting " +
+  "person's own mailbox, or a sending service that person may use. When nobody owns the " +
+  "address, nothing is sent.";
+
 /**
  * The tool's input. The recipient, subject and body are OPTIONAL in the
  * schema on purpose: during an agent run the call names only the approved item
@@ -40,17 +45,16 @@ export const emailSendInputSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Optional. The address to send from: the acting person's mailbox or one they may send as. " +
-        "Without it, the person's default mailbox sends. A sender that cannot send from it refuses the call; " +
-        "nothing is sent from another address. On an agent run the host fills it from the publish card's From row.",
+      "The address to send from: the acting person's mailbox, one they may send as, or the address of a " +
+        "sending service they may use. It decides who sends; nothing is sent from another address. It may be " +
+        "left out only when the person has exactly one provider to send with, or when `connectorId` names one: " +
+        "it then sends from its account's address. On an agent run the host fills it from the publish card's " +
+        "From row.",
     ),
-  // Routing overrides. Defined precedence is not mutually-exclusive-enforced
-  // because precedence is a friendlier API than a hard reject: the facade's
-  // resolveConnectorId checks `explicitConnectorId` FIRST, so if BOTH are
-  // passed `connectorId` wins and `senderIdentityId` is ignored. Callers
-  // should pass at most one; passing both is not an error, just redundant.
-  connectorId: z.string().optional(),
-  senderIdentityId: z.string().optional(),
+  connectorId: z
+    .string()
+    .optional()
+    .describe("Optional. The provider that has to send; no other one is asked. It must own the sender address, or nothing is sent."),
 });
 
 export type EmailSendInput = z.infer<typeof emailSendInputSchema>;
@@ -95,27 +99,20 @@ export const EMAIL_SEND_OUTWARD = {
 const filled = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
 /**
- * The facade's routing options for a call. A call that names a sender
- * (`fromEmail`) also asks the facade to refuse when the resolved sender
- * cannot honour it: an approved From is sent or refused, never replaced by
- * another mailbox. A call without one gets exactly the options it had before.
+ * The facade's options for a call. Only a direct call may leave the sender
+ * address out. A call that names a run's item, or names a blank address, needs
+ * one: an approved mail is sent from its approved address or not at all.
  */
 export function emailSendRouting(
   input: EmailSendInput,
   actor: { userId?: string; orgId?: string },
-): {
-  connectorId?: string;
-  senderIdentityId?: string;
-  userId?: string;
-  orgId?: string;
-  requireFromHonoured?: true;
-} {
+): { connectorId?: string; userId?: string; orgId?: string; addressRequired: boolean } {
+  const { artifactId, representationRevisionId, fromEmail } = input;
   return {
-    connectorId: input.connectorId,
-    senderIdentityId: input.senderIdentityId,
+    ...(input.connectorId ? { connectorId: input.connectorId } : {}),
     userId: actor.userId,
     orgId: actor.orgId,
-    ...(filled(input.fromEmail) ? { requireFromHonoured: true as const } : {}),
+    addressRequired: [artifactId, representationRevisionId, fromEmail].some((value) => value !== undefined),
   };
 }
 
