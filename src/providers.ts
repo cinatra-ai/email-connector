@@ -3,15 +3,20 @@
 // (cinatra#7121).
 //
 // A provider registers behind the host's `email-send` capability. It owns the
-// address of its account (`getStatus`) and every address it lists
-// (`listFromAddresses`), and it owns them only while it is connected for the
+// address of its account (`getStatus`). It owns the addresses it lists
+// (`listFromAddresses`) only when it sends from the address a mail names
+// (`supportsCustomFrom: true`); any other provider sends from its own address
+// whatever the mail says. It owns them only while it is connected for the
 // person. The host says whether the person may use it at all.
+//
+// What is known stays known: a list that cannot be read takes neither the state
+// nor the account's address away, it leaves the addresses incomplete.
 //
 // Type-only imports, no host import. The order in which providers registered
 // plays no part anywhere here.
 
 import type { HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
-import type { EmailConnector } from "./contract";
+import type { EmailConnector, EmailConnectorStatusResult } from "./contract";
 
 /** A live provider with the package it registered under. Two providers may
  *  share a connector id; the package tells them apart. */
@@ -22,14 +27,17 @@ export type EmailPerson = { userId: string; orgId?: string };
 
 /**
  * A provider the person may use, as it was read for that person. `addresses`
- * holds each address by its lower-case form, in the provider's own spelling,
- * and is empty when the provider could not be read.
+ * holds each address known to be its own, by its lower-case form and in the
+ * provider's own spelling.
  */
 export type PersonsEmailProvider = EmailProviderEntry & {
-  state: "connected" | "not_connected" | "unreadable";
+  /** `unknown` when the provider's state could not be read. */
+  state: "connected" | "not_connected" | "unknown";
   /** The account's own address, when the provider states it. */
   accountEmail?: string;
   addresses: ReadonlyMap<string, string>;
+  /** False when something could not be read, so it may own further addresses. */
+  addressesComplete: boolean;
 };
 
 /** Structural guard: a capability impl is `unknown` by contract, so its shape
@@ -67,28 +75,47 @@ export function isPersonalMailbox({ connector }: EmailProviderEntry): boolean {
 
 export const addressKey = (address: string): string => address.trim().toLowerCase();
 
+function warnUnread(entry: EmailProviderEntry, what: string, err: unknown): void {
+  console.warn(
+    `[email-connector] reading ${what} of ${entry.connector.definition.name} failed: ` +
+      `${err instanceof Error ? err.message : String(err)}`,
+  );
+}
+
 async function readProvider(entry: EmailProviderEntry, userId: string): Promise<PersonsEmailProvider> {
+  const { connector } = entry;
+  let status: EmailConnectorStatusResult;
   try {
-    const status = await entry.connector.getStatus({ userId });
-    const listed = (await entry.connector.listFromAddresses?.({ userId })) ?? [];
-    const addresses = new Map<string, string>();
-    for (const address of [status.accountEmail, ...listed.map(({ email }) => email)]) {
-      if (typeof address !== "string" || !address.trim()) continue;
-      if (!addresses.has(addressKey(address))) addresses.set(addressKey(address), address.trim());
-    }
-    return {
-      ...entry,
-      state: status.status === "connected" ? "connected" : "not_connected",
-      ...(status.accountEmail?.trim() ? { accountEmail: status.accountEmail.trim() } : {}),
-      addresses,
-    };
+    status = await connector.getStatus({ userId });
   } catch (err) {
-    console.warn(
-      `[email-connector] reading the addresses of ${entry.connector.definition.name} failed: ` +
-        `${err instanceof Error ? err.message : String(err)}`,
-    );
-    return { ...entry, state: "unreadable", addresses: new Map() };
+    warnUnread(entry, "the state", err);
+    return { ...entry, state: "unknown", addresses: new Map(), addressesComplete: false };
   }
+
+  let listed: { email: string }[] = [];
+  let addressesComplete = true;
+  if (connector.definition.supportsCustomFrom === true && connector.listFromAddresses) {
+    try {
+      listed = await connector.listFromAddresses({ userId });
+    } catch (err) {
+      warnUnread(entry, "the sending addresses", err);
+      addressesComplete = false;
+    }
+  }
+
+  const accountEmail = status.accountEmail?.trim() || undefined;
+  const addresses = new Map<string, string>();
+  for (const address of [accountEmail, ...listed.map(({ email }) => email)]) {
+    if (typeof address !== "string" || !address.trim()) continue;
+    if (!addresses.has(addressKey(address))) addresses.set(addressKey(address), address.trim());
+  }
+  return {
+    ...entry,
+    state: status.status === "connected" ? "connected" : "not_connected",
+    ...(accountEmail ? { accountEmail } : {}),
+    addresses,
+    addressesComplete,
+  };
 }
 
 /**

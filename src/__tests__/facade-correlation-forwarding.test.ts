@@ -40,6 +40,7 @@ const readProviders: EmailSystemDeps["readProviders"] = async () => [
     state: "connected",
     accountEmail: ADDRESS,
     addresses: new Map([[ADDRESS, ADDRESS]]),
+    addressesComplete: true,
   },
 ];
 

@@ -19,30 +19,52 @@ const OTHER_MAILBOX = "@example/other-mailbox";
 const SERVICE = "@example/service";
 
 type Provider = { packageName: string; impl: EmailConnector };
-type Setup = { status?: "connected" | "not_connected"; aliases?: string[]; fails?: boolean };
+type Setup = {
+  status?: "connected" | "not_connected" | "fails";
+  aliases?: string[] | "fails";
+  /** Whether it sends from the address a mail names. */
+  customFrom?: boolean;
+  /** The account's address is its own, but its state does not state it. */
+  hidesAccount?: boolean;
+};
 
-/** What left: the provider's package, the address and the person whose account sent. */
+/** What left: the provider's package, the address the mail really carries, and
+ *  the person whose account sent. */
 const sent = vi.fn((_packageName: string, _from: string | undefined, _userId: string | undefined) => undefined);
 
 function provider(
   packageName: string,
   connectionScope: "user" | "instance",
-  accountEmail: string | undefined,
-  { status = "connected", aliases = [], fails = false }: Setup = {},
+  accountEmail: string,
+  setup: Setup = {},
 ): Provider {
+  const { status = "connected", aliases = [], hidesAccount = false } = setup;
+  const supportsCustomFrom = "customFrom" in setup ? setup.customFrom : connectionScope === "user";
   const name = packageName.slice("@example/".length);
   return {
     packageName,
     impl: {
-      definition: { connectorId: name, name, slug: name, description: "", settingsHref: "", connectionScope },
-      getStatus: async () => {
-        if (fails) throw new Error("the store is down");
-        return { status, accountEmail };
+      definition: {
+        connectorId: name,
+        name,
+        slug: name,
+        description: "",
+        settingsHref: "",
+        connectionScope,
+        ...(supportsCustomFrom === undefined ? {} : { supportsCustomFrom }),
       },
-      listFromAddresses: async () => aliases.map((email) => ({ email })),
+      getStatus: async () => {
+        if (status === "fails") throw new Error("the store is down");
+        return { status, accountEmail: hidesAccount ? undefined : accountEmail };
+      },
+      listFromAddresses: async () => {
+        if (aliases === "fails") throw new Error("the list is down");
+        return aliases.map((email) => ({ email }));
+      },
       findReply: async () => null,
       send: async (message: EmailSystemMessage, options?: { userId?: string }) => {
-        sent(packageName, message.fromEmail, options?.userId);
+        // Without custom senders it sends from its own address, whatever the mail names.
+        sent(packageName, (supportsCustomFrom === true && message.fromEmail) || accountEmail, options?.userId);
         return { providerId: name, providerMessageId: "m-1", providerThreadId: "t-1", sentAt: "2026-12-25T10:00:00.000Z" };
       },
     },
@@ -112,10 +134,19 @@ function each(providers: () => Provider[], check: (send: Handler) => Promise<voi
   }
 }
 
-const sends = (from: string | undefined, by: string, call: Record<string, unknown> = {}) => async (send: Handler) => {
-  await send({ ...MAIL, ...(from === undefined ? {} : { fromEmail: from }), ...call });
-  expect(sent.mock.calls.map(([packageName]) => packageName)).toEqual([by]);
-};
+/** The mail left once: by this provider, really from this address, and the record says the same. */
+function expectSent(by: string, address: string): void {
+  expect(sent.mock.calls).toEqual([[by, address, "u-1"]]);
+  expect(recorded.mock.calls.map(([{ msg, routing }]) => [routing.providerPackageName, msg.fromEmail])).toEqual([
+    [by, address],
+  ]);
+}
+const sends =
+  (from: string | undefined, by: string, call: Record<string, unknown> = {}, address = from) =>
+  async (send: Handler) => {
+    await send({ ...MAIL, ...(from === undefined ? {} : { fromEmail: from }), ...call });
+    expectSent(by, address!);
+  };
 const refuses = (from: string | undefined, reason: string, call: Record<string, unknown> = {}) => async (send: Handler) => {
   await expect(send({ ...MAIL, ...(from === undefined ? {} : { fromEmail: from }), ...call })).rejects.toThrow(reason);
   expect(sent).not.toHaveBeenCalled();
@@ -135,10 +166,7 @@ describe("the owner of the sender address sends", () => {
     each(both, sends("ada@example.com", MAILBOX, RUN_ITEM));
   });
   describe("another address of the mailbox, in other letters", () => {
-    each(both, async (send) => {
-      await send({ ...MAIL, fromEmail: " Sales@Example.com " });
-      expect(sent.mock.calls).toEqual([[MAILBOX, "sales@example.com", "u-1"]]);
-    });
+    each(both, sends(" Sales@Example.com ", MAILBOX, {}, "sales@example.com"));
   });
   describe("the address of the sending service, as an agent run names it", () => {
     each(both, sends("news@example.com", SERVICE, RUN_ITEM));
@@ -163,9 +191,142 @@ describe("the owner of the sender address sends", () => {
   });
   describe("a mailbox that cannot be read is named, and the service does not take its place", () => {
     each(
-      () => [mailbox({ fails: true }), service("ada@example.com")],
+      () => [mailbox({ status: "fails" }), service("ada@example.com")],
       refuses("ada@example.com", "mailbox could not be read"),
     );
+  });
+});
+
+// One provider, every combination of what can be known about it. Its account's
+// address is OWN, the address it lists is ALIAS.
+//   owns      it is known to send from the address
+//   may own   it could not be read far enough to say
+//   no        it does not
+//   off       it is known to be disconnected and owns nothing
+describe("what is known about a provider decides", () => {
+  const OWN = "own@example.com";
+  const ALIAS = "alias@example.com";
+  type Relation = "owns" | "may own" | "no" | "off, known" | "off";
+  type Row = {
+    status: readonly ("connected" | "not_connected" | "fails")[];
+    account: readonly ("known" | "hidden")[];
+    aliases: readonly ("listed" | "fails")[];
+    customFrom: readonly (boolean | undefined)[];
+    own: Relation;
+    alias: Relation;
+    /** Without an address: what it sends from, or why it does not. */
+    none: string;
+  };
+  const ANY = {
+    account: ["known", "hidden"],
+    aliases: ["listed", "fails"],
+    customFrom: [true, false, undefined],
+  } as const;
+  const FIXED = [false, undefined] as const;
+  const [ON, OFF, FAILS] = [["connected"], ["not_connected"], ["fails"]] as const;
+  const [KNOWN, HIDDEN, LISTED, UNLISTED, CUSTOM] = [["known"], ["hidden"], ["listed"], ["fails"], [true]] as const;
+  const UNREAD = "could not be read";
+  const UNSAID = "does not say which address is its own";
+  const OUT = "no connected mailbox and no sending service";
+
+  const TABLE: Row[] = [
+    { ...ANY, status: FAILS, own: "may own", alias: "may own", none: UNREAD },
+    { status: OFF, account: KNOWN, aliases: LISTED, customFrom: CUSTOM, own: "off, known", alias: "off, known", none: OUT },
+    { status: OFF, account: KNOWN, aliases: UNLISTED, customFrom: CUSTOM, own: "off, known", alias: "off", none: OUT },
+    { status: OFF, account: KNOWN, aliases: ANY.aliases, customFrom: FIXED, own: "off, known", alias: "off", none: OUT },
+    { status: OFF, account: HIDDEN, aliases: LISTED, customFrom: CUSTOM, own: "off", alias: "off, known", none: OUT },
+    { status: OFF, account: HIDDEN, aliases: UNLISTED, customFrom: CUSTOM, own: "off", alias: "off", none: OUT },
+    { status: OFF, account: HIDDEN, aliases: ANY.aliases, customFrom: FIXED, own: "off", alias: "off", none: OUT },
+    { status: ON, account: KNOWN, aliases: LISTED, customFrom: CUSTOM, own: "owns", alias: "owns", none: OWN },
+    { status: ON, account: KNOWN, aliases: UNLISTED, customFrom: CUSTOM, own: "owns", alias: "may own", none: OWN },
+    { status: ON, account: KNOWN, aliases: ANY.aliases, customFrom: FIXED, own: "owns", alias: "no", none: OWN },
+    { status: ON, account: HIDDEN, aliases: LISTED, customFrom: CUSTOM, own: "no", alias: "owns", none: ALIAS },
+    { status: ON, account: HIDDEN, aliases: UNLISTED, customFrom: CUSTOM, own: "may own", alias: "may own", none: UNREAD },
+    { status: ON, account: HIDDEN, aliases: ANY.aliases, customFrom: FIXED, own: "no", alias: "no", none: UNSAID },
+  ];
+
+  const ASKED = "@example/asked";
+  const PEER = "@example/peer";
+  const NEXT = "@example/next";
+
+  /** Asks on both roads and in both orders. */
+  async function ask(providers: Provider[], from: string | undefined, check: (send: Handler) => Promise<void>) {
+    for (const list of [providers, [...providers].reverse()]) {
+      const roads = emailSend({ providers: list });
+      for (const send of [roads.module, roads["register(ctx)"]]) {
+        sent.mockClear();
+        recorded.mockClear();
+        await check(send);
+      }
+    }
+  }
+
+  const seen = new Set<string>();
+  for (const row of TABLE)
+    for (const status of row.status)
+      for (const account of row.account)
+        for (const aliases of row.aliases)
+          for (const customFrom of row.customFrom)
+            for (const kind of ["user", "instance"] as const) {
+              const name = `${kind}: state ${status}, account ${account}, aliases ${aliases}, customFrom ${customFrom}`;
+              seen.add(name);
+              const asked = provider(ASKED, kind, OWN, {
+                status,
+                hidesAccount: account === "hidden",
+                aliases: aliases === "listed" ? [ALIAS] : "fails",
+                customFrom,
+              });
+              const otherKind = kind === "user" ? "instance" : "user";
+
+              it(name, async () => {
+                for (const [from, relation] of [[OWN, row.own], [ALIAS, row.alias]] as const) {
+                  const alone = {
+                    owns: sends(from, ASKED),
+                    "may own": refuses(from, "asked could not be read"),
+                    no: refuses(from, `sends from ${from}`),
+                    "off, known": refuses(from, `asked, which sends from ${from}, is not connected`),
+                    off: refuses(from, `you can use sends from ${from}`),
+                  }[relation];
+                  await ask([asked], from, alone);
+
+                  // Beside another owner of the same kind.
+                  const besidePeer = {
+                    owns: refuses(from, `asked and peer both send from ${from}`),
+                    "may own": refuses(from, "asked could not be read"),
+                    no: sends(from, PEER),
+                    "off, known": sends(from, PEER),
+                    off: sends(from, PEER),
+                  }[relation];
+                  await ask([asked, provider(PEER, kind, from)], from, besidePeer);
+
+                  // Beside an owner of the other kind: the mailbox comes first.
+                  const byNext = sends(from, NEXT);
+                  const besideNext = kind === "instance" ? byNext : relation === "owns" || relation === "may own" ? alone : byNext;
+                  await ask([asked, provider(NEXT, otherKind, from)], from, besideNext);
+                }
+
+                const { none } = row;
+                const own = none === OWN || none === ALIAS;
+                await ask([asked], undefined, own ? sends(undefined, ASKED, {}, none) : refuses(undefined, none));
+                await ask(
+                  [asked, provider(NEXT, otherKind, "next@example.com")],
+                  undefined,
+                  none === OUT
+                    ? sends(undefined, NEXT, {}, "next@example.com")
+                    : refuses(undefined, "asked and next can send. Name the address"),
+                );
+              });
+            }
+
+  it("the table holds every combination once", () => {
+    expect(seen.size).toBe(3 * 2 * 2 * 3 * 2);
+    const rows = TABLE.map((r) => r.status.length * r.account.length * r.aliases.length * r.customFrom.length);
+    expect(rows.reduce((sum, n) => sum + n)).toBe(3 * 2 * 2 * 3);
+  });
+
+  it("naming the provider that owns the address passes one that could not be read", async () => {
+    const list = [provider(ASKED, "user", OWN, { aliases: "fails" }), provider(PEER, "user", ALIAS)];
+    await ask(list, ALIAS, sends(ALIAS, PEER, { connectorId: "peer" }));
   });
 });
 
@@ -186,17 +347,14 @@ describe("a call without a sender address", () => {
   describe("one usable provider sends from its own address", () => {
     each(
       () => [mailbox({ status: "not_connected" }), service()],
-      async (send) => {
-        await send(MAIL);
-        expect(sent.mock.calls).toEqual([[SERVICE, "news@example.com", "u-1"]]);
-      },
+      sends(undefined, SERVICE, {}, "news@example.com"),
     );
   });
   describe("two usable providers: the call is asked for the address", () => {
     each(() => [mailbox(), service()], refuses(undefined, "mailbox and service can send. Name the address"));
   });
   describe("a second provider that cannot be read counts", () => {
-    each(() => [mailbox({ fails: true }), service()], refuses(undefined, "Name the address to send from"));
+    each(() => [mailbox({ status: "fails" }), service()], refuses(undefined, "Name the address to send from"));
   });
   describe("no usable provider", () => {
     each(() => [], refuses(undefined, "you have no connected mailbox and no sending service you can use"));
@@ -225,7 +383,7 @@ describe("only providers the person may use take part", () => {
       () => [mailbox(), service()],
       async (send) => {
         asked.length = 0;
-        await sends(undefined, MAILBOX)(send);
+        await sends(undefined, MAILBOX, {}, "ada@example.com")(send);
         expect(asked).toContainEqual({
           packageName: SERVICE,
           orgId: "o-1",

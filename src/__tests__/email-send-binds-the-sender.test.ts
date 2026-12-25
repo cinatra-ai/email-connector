@@ -70,6 +70,8 @@ function fixedFromProvider(supportsCustomFrom?: false): EmailConnector {
     }),
     findReply: vi.fn(async () => null),
     getStatus: vi.fn(async () => ({ status: "connected" as const, accountEmail: "noreply@instance.example" })),
+    // Listed, and still never what it sends from.
+    listFromAddresses: vi.fn(async () => [{ email: "alias@example.com" }]),
   };
 }
 

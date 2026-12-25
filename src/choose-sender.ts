@@ -40,7 +40,9 @@ function chooseWithoutAddress(
     throw new Error(`${NOTHING_SENT} ${namesOf(possible)} can send. Name the address to send from.`);
   }
   const [provider] = possible;
-  if (provider.state === "unreadable") throw new Error(`${NOTHING_SENT} ${unreadable(possible)}`);
+  if (provider.state === "unknown" || (!provider.accountEmail && !provider.addressesComplete)) {
+    throw new Error(`${NOTHING_SENT} ${unreadable(possible)}`);
+  }
   if (connectorId && provider.connector.definition.connectorId !== connectorId) {
     throw new Error(`${NOTHING_SENT} "${connectorId}" is not an email provider you can use.`);
   }
@@ -73,19 +75,21 @@ export function chooseSender(providers: readonly PersonsEmailProvider[], request
 
   const key = addressKey(address);
   const holds = (provider: PersonsEmailProvider) => provider.addresses.has(key);
+  const mayHold = (provider: PersonsEmailProvider) =>
+    provider.state !== "not_connected" && !provider.addressesComplete && !holds(provider);
   const ranks = [candidates.filter(isPersonalMailbox), candidates.filter((provider) => !isPersonalMailbox(provider))];
   for (const rank of ranks) {
     const owners = rank.filter((provider) => provider.state === "connected" && holds(provider));
-    if (owners.length === 1) return { provider: owners[0], fromEmail: owners[0].addresses.get(key)! };
     if (owners.length > 1) {
       throw new Error(`${NOTHING_SENT} ${namesOf(owners)} both send from ${address}. Name one of them.`);
     }
-    // One that could not be read may own the address: the next kind must not
-    // take its place.
-    const unread = rank.filter(({ state }) => state === "unreadable");
+    // One that could not be read may own the address too: then there are two
+    // owners, or the next kind would take its place.
+    const unread = rank.filter(mayHold);
     if (unread.length > 0) {
-      throw new Error(`${NOTHING_SENT} nobody is known to send from ${address}, and ${unreadable(unread)}`);
+      throw new Error(`${NOTHING_SENT} it is not known whether ${namesOf(unread)} sends from ${address}. ${unreadable(unread)}`);
     }
+    if (owners.length === 1) return { provider: owners[0], fromEmail: owners[0].addresses.get(key)! };
   }
 
   const disconnected = candidates.filter((provider) => provider.state === "not_connected" && holds(provider));

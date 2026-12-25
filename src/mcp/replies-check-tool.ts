@@ -103,11 +103,12 @@ function warn(name: string, err: unknown): void {
   );
 }
 
-/** Why a mailbox cannot be searched, when it cannot. */
-function problemOf({ state, connector }: PersonsEmailProvider): string | undefined {
+/** Why a mailbox cannot be searched for the answers to `sender`, when it cannot. */
+function problemOf({ state, connector, addresses }: PersonsEmailProvider, sender: string): string | undefined {
   const { name } = connector.definition;
-  if (state === "unreadable") return unreadable(name);
-  return state === "connected" ? undefined : `The ${name} mailbox is not connected.`;
+  if (state === "not_connected") return `The ${name} mailbox is not connected.`;
+  // Connected, but it is not known whether it sends from the address.
+  return state === "unknown" || !addresses.has(sender) ? unreadable(name) : undefined;
 }
 
 /** The time of the recipient's mail in this mailbox, in the conversation or outside it, or null. */
@@ -141,8 +142,9 @@ async function checkEntry(
   });
   if (mailboxes.length === 0) return cannotTell(noMailboxReason);
 
+  const sender = addressKey(senderEmail);
   const candidates = mailboxes.filter(
-    ({ state, addresses }) => state === "unreadable" || addresses.has(addressKey(senderEmail)),
+    ({ addresses, addressesComplete }) => !addressesComplete || addresses.has(sender),
   );
   if (candidates.length === 0) {
     return cannotTell(
@@ -153,7 +155,7 @@ async function checkEntry(
 
   let problem: string | undefined;
   for (const mailbox of candidates) {
-    const unusable = problemOf(mailbox);
+    const unusable = problemOf(mailbox, sender);
     if (unusable) {
       problem = unusable;
       continue;

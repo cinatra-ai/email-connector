@@ -67,7 +67,7 @@ function mailbox(id: string, opts: MailboxOptions = {}) {
         : null;
     });
   return {
-    definition: { connectorId: id, name: id, connectionScope: opts.scope ?? "user" },
+    definition: { connectorId: id, name: id, connectionScope: opts.scope ?? "user", supportsCustomFrom: true },
     send: vi.fn(),
     findReply: vi.fn(findReply),
     getStatus: vi.fn(async () => ({
@@ -214,6 +214,23 @@ describe("email_replies_check: the answers", () => {
       items: [{ answer: "cannot_tell", reason: expect.stringContaining("could not be read") }],
     });
     expect(gmail.findReply).not.toHaveBeenCalled();
+  });
+
+  it("an unreadable list of further addresses leaves the account's own address known", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const gmail = mailbox("gmail");
+    gmail.listFromAddresses.mockRejectedValue(new Error("down"));
+    const off = mailbox("off", { status: "not_connected", account: "other@example.com" });
+    off.listFromAddresses.mockRejectedValue(new Error("down"));
+    const ask = async (mailboxes: unknown[], senderEmail: string) =>
+      registerWith(mailboxes).handler({ entries: [entry("ada@example.org", { senderEmail })] });
+    expect(await ask([gmail], "me@example.com")).toMatchObject({ items: [{ answer: "not_answered" }] });
+    expect(await ask([gmail], "sales@example.com")).toMatchObject({
+      items: [{ answer: "cannot_tell", reason: expect.stringContaining("gmail mailbox could not be read") }],
+    });
+    expect(await ask([off], "sales@example.com")).toMatchObject({
+      items: [{ answer: "cannot_tell", reason: expect.stringContaining("off mailbox is not connected") }],
+    });
   });
 
   it("cannot tell with a provider that cannot read a person's mail, although it reports no reply", async () => {
