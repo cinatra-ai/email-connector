@@ -76,9 +76,9 @@ export function register(ctx: RegisterContext): void {
   }
   const listProviders = () => emailProviderEntries(ctx.capabilities.resolveProviders("email-send"));
   const deps: EmailSystemDeps = {
-    readProviders: (person) =>
+    readProviders: (person, connectorId) =>
       readPersonsProviders(
-        listProviders(),
+        listProviders().filter(({ connector }) => !connectorId || connector.definition.connectorId === connectorId),
         person,
         ctx.capabilities.resolveProviders("@cinatra-ai/host:connector-access")[0]?.impl,
       ),

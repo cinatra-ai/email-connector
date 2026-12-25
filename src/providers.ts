@@ -9,14 +9,15 @@
 // whatever the mail says. It owns them only while it is connected for the
 // person. The host says whether the person may use it at all.
 //
-// What is known stays known: a list that cannot be read takes neither the state
-// nor the account's address away, it leaves the addresses incomplete.
+// Every value a provider answers with is checked here, one by one, and nowhere
+// else. What is known stays known: a value that is missing its form counts as
+// "could not be read" and takes nothing away from the others.
 //
 // Type-only imports, no host import. The order in which providers registered
 // plays no part anywhere here.
 
 import type { HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
-import type { EmailConnector, EmailConnectorStatusResult } from "./contract";
+import type { EmailConnector } from "./contract";
 
 /** A live provider with the package it registered under. Two providers may
  *  share a connector id; the package tells them apart. */
@@ -31,7 +32,7 @@ export type EmailPerson = { userId: string; orgId?: string };
  * provider's own spelling.
  */
 export type PersonsEmailProvider = EmailProviderEntry & {
-  /** `unknown` when the provider's state could not be read. */
+  /** `unknown` when the provider's state could not be read; its other values are then not used. */
   state: "connected" | "not_connected" | "unknown";
   /** The account's own address, when the provider states it. */
   accountEmail?: string;
@@ -40,23 +41,16 @@ export type PersonsEmailProvider = EmailProviderEntry & {
   addressesComplete: boolean;
 };
 
+const isObject = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null;
+const isFilled = (value: unknown): value is string => typeof value === "string" && value.trim() !== "";
+
 /** Structural guard: a capability impl is `unknown` by contract, so its shape
  *  is checked before anything trusts it. */
 function isEmailConnector(impl: unknown): impl is EmailConnector {
-  if (typeof impl !== "object" || impl === null) return false;
-  const candidate = impl as {
-    definition?: { connectorId?: unknown; name?: unknown };
-    send?: unknown;
-    findReply?: unknown;
-    getStatus?: unknown;
-  };
-  return (
-    typeof candidate.definition?.connectorId === "string" &&
-    typeof candidate.definition?.name === "string" &&
-    typeof candidate.send === "function" &&
-    typeof candidate.findReply === "function" &&
-    typeof candidate.getStatus === "function"
-  );
+  if (!isObject(impl) || !isObject(impl.definition)) return false;
+  const { connectorId, name } = impl.definition;
+  const functions = [impl.send, impl.findReply, impl.getStatus];
+  return isFilled(connectorId) && isFilled(name) && functions.every((member) => typeof member === "function");
 }
 
 /** The well-shaped providers among the live `email-send` registrations. */
@@ -73,6 +67,9 @@ export function isPersonalMailbox({ connector }: EmailProviderEntry): boolean {
   return connector.definition.connectionScope === "user";
 }
 
+/** One plain address: nothing that structures a list, a mail header or a mailbox search. */
+export const PLAIN_ADDRESS = /^[^\s@<>(),:;"\\[\]{}]+@[^\s@<>(),:;"\\[\]{}]+$/;
+
 export const addressKey = (address: string): string => address.trim().toLowerCase();
 
 function warnUnread(entry: EmailProviderEntry, what: string, err: unknown): void {
@@ -82,40 +79,73 @@ function warnUnread(entry: EmailProviderEntry, what: string, err: unknown): void
   );
 }
 
+/** The address a provider answered with, or an Error when it is not one plain address. */
+function addressOf(value: unknown): string {
+  const address = typeof value === "string" ? value.trim() : "";
+  if (!PLAIN_ADDRESS.test(address)) throw new Error("the answer holds something that is not an email address");
+  return address;
+}
+
+/** The time of an answer that `findReply` found, or `null` when it says there is none. */
+export function answerTimeOf(match: unknown): string | null {
+  if (match === null) return null;
+  const time = isObject(match) && isFilled(match.receivedAt) ? new Date(match.receivedAt) : undefined;
+  if (!time || Number.isNaN(time.getTime())) throw new Error("the answer has no time");
+  return time.toISOString();
+}
+
+const STATES = new Map<unknown, PersonsEmailProvider["state"]>([
+  ["connected", "connected"],
+  ["incomplete", "not_connected"],
+  ["not_connected", "not_connected"],
+]);
+
 async function readProvider(entry: EmailProviderEntry, userId: string): Promise<PersonsEmailProvider> {
   const { connector } = entry;
-  let status: EmailConnectorStatusResult;
-  try {
-    status = await connector.getStatus({ userId });
-  } catch (err) {
-    warnUnread(entry, "the state", err);
-    return { ...entry, state: "unknown", addresses: new Map(), addressesComplete: false };
-  }
-
-  let listed: { email: string }[] = [];
+  const addresses = new Map<string, string>();
+  const add = (address: string) => {
+    if (!addresses.has(addressKey(address))) addresses.set(addressKey(address), address);
+  };
   let addressesComplete = true;
-  if (connector.definition.supportsCustomFrom === true && connector.listFromAddresses) {
+  /** Runs one step of the reading; when it fails, further addresses are possible. */
+  const attempt = async (what: string, step: () => unknown): Promise<void> => {
     try {
-      listed = await connector.listFromAddresses({ userId });
+      await step();
     } catch (err) {
-      warnUnread(entry, "the sending addresses", err);
+      warnUnread(entry, what, err);
       addressesComplete = false;
     }
+  };
+
+  let status: unknown;
+  let state: PersonsEmailProvider["state"] | undefined;
+  await attempt("the state", async () => {
+    status = await connector.getStatus({ userId });
+    state = isObject(status) ? STATES.get(status.status) : undefined;
+    if (!state) throw new Error("the answer has no known state");
+  });
+  if (!state) return { ...entry, state: "unknown", addresses, addressesComplete };
+
+  let accountEmail: string | undefined;
+  await attempt("the account address", () => {
+    const stated = (status as { accountEmail?: unknown }).accountEmail;
+    // An account without an address says so by leaving it out or blank.
+    if (stated === undefined || stated === null || (typeof stated === "string" && !stated.trim())) return;
+    accountEmail = addressOf(stated);
+    add(accountEmail);
+  });
+
+  if (connector.definition.supportsCustomFrom === true && connector.listFromAddresses) {
+    await attempt("the sending addresses", async () => {
+      const listed: unknown = await connector.listFromAddresses!({ userId });
+      if (!Array.isArray(listed)) throw new Error("the answer is not a list");
+      for (const row of listed) {
+        await attempt("a sending address", () => add(addressOf(isObject(row) ? row.email : undefined)));
+      }
+    });
   }
 
-  const accountEmail = status.accountEmail?.trim() || undefined;
-  const addresses = new Map<string, string>();
-  for (const address of [accountEmail, ...listed.map(({ email }) => email)]) {
-    if (typeof address !== "string" || !address.trim()) continue;
-    if (!addresses.has(addressKey(address))) addresses.set(addressKey(address), address.trim());
-  }
-  return {
-    ...entry,
-    state: status.status === "connected" ? "connected" : "not_connected",
-    ...(accountEmail ? { accountEmail } : {}),
-    addresses,
-    addressesComplete,
-  };
+  return { ...entry, state, ...(accountEmail ? { accountEmail } : {}), addresses, addressesComplete };
 }
 
 /**

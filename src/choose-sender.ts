@@ -22,11 +22,22 @@ export type ChosenSender = {
 
 const NOTHING_SENT = "No email was sent:";
 
-const nameOf = (provider: PersonsEmailProvider): string => provider.connector.definition.name;
-const namesOf = (providers: readonly PersonsEmailProvider[]): string => providers.map(nameOf).sort().join(" and ");
+const nameOf = (provider: PersonsEmailProvider): string => provider.connector.definition.name.trim();
+
+/** Their names; two providers with one name are told apart by their package. */
+function namesOf(providers: readonly PersonsEmailProvider[]): string {
+  const names = providers
+    .map((provider) => {
+      const name = nameOf(provider);
+      return providers.filter((other) => nameOf(other) === name).length > 1 ? `${name} (${provider.packageName})` : name;
+    })
+    .sort();
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names.join();
+}
 
 function unreadable(providers: readonly PersonsEmailProvider[]): string {
-  return `${namesOf(providers)} could not be read. Check that it is connected, then try again.`;
+  const they = providers.length > 1 ? "they are" : "it is";
+  return `${namesOf(providers)} could not be read. Check that ${they} connected, then try again.`;
 }
 
 /** The provider and address for a call that names no address. */
@@ -36,23 +47,24 @@ function chooseWithoutAddress(
 ): ChosenSender {
   if (addressRequired) throw new Error(`${NOTHING_SENT} the call does not name the address to send from.`);
 
+  const usable = providers.filter(({ state }) => state === "connected");
   // A provider that could not be read may be a second one, so it counts.
-  const possible = providers.filter(({ state }) => state !== "not_connected");
-  if (possible.length === 0) {
-    throw new Error(`${NOTHING_SENT} you have no connected mailbox and no sending service you can use.`);
+  const unread = providers.filter(({ state }) => state === "unknown");
+  if (usable.length === 0) {
+    throw new Error(
+      `${NOTHING_SENT} ${unread.length > 0 ? unreadable(unread) : "you have no connected mailbox and no sending service you can use."}`,
+    );
   }
-  if (possible.length > 1) {
-    throw new Error(`${NOTHING_SENT} ${namesOf(possible)} can send. Name the address to send from.`);
+  if (usable.length + unread.length > 1) {
+    const doubt = unread.length > 0 ? `, and it is not known whether ${namesOf(unread)} can` : "";
+    throw new Error(`${NOTHING_SENT} ${namesOf(usable)} can send${doubt}. Name the address to send from.`);
   }
-  const [provider] = possible;
-  if (provider.state === "unknown" || (!provider.accountEmail && !provider.addressesComplete)) {
-    throw new Error(`${NOTHING_SENT} ${unreadable(possible)}`);
-  }
+  const [provider] = usable;
   if (connectorId && provider.connector.definition.connectorId !== connectorId) {
     throw new Error(`${NOTHING_SENT} "${connectorId}" is not an email provider you can use.`);
   }
-  const fromEmail =
-    provider.accountEmail ?? (provider.addresses.size === 1 ? [...provider.addresses.values()][0] : undefined);
+  // Another address it lists is not its own, also when it lists only one.
+  const { accountEmail: fromEmail } = provider;
   if (!fromEmail) {
     throw new Error(`${NOTHING_SENT} ${nameOf(provider)} does not say which address is its own. Name the address to send from.`);
   }
@@ -83,27 +95,28 @@ export function chooseSender(providers: readonly PersonsEmailProvider[], request
   const key = addressKey(address);
   const holds = (provider: PersonsEmailProvider) => provider.addresses.has(key);
   const mayHold = (provider: PersonsEmailProvider) =>
-    provider.state !== "not_connected" && !provider.addressesComplete && !holds(provider);
+    provider.state === "unknown" || (provider.state === "connected" && !provider.addressesComplete && !holds(provider));
   const unread = candidates.filter(mayHold);
   const ranks = [candidates.filter(isPersonalMailbox), candidates.filter((provider) => !isPersonalMailbox(provider))];
   for (const rank of ranks) {
     const owners = rank.filter((provider) => provider.state === "connected" && holds(provider));
     if (owners.length > 1) {
-      throw new Error(`${NOTHING_SENT} ${namesOf(owners)} both send from ${address}. Name one of them.`);
+      const ids = new Set(owners.map(({ connector }) => connector.definition.connectorId));
+      const advice = ids.size === owners.length ? "Name one of them." : "Disconnect all but one of them.";
+      throw new Error(`${NOTHING_SENT} ${namesOf(owners)} each send from ${address}. ${advice}`);
     }
     if (owners.length === 1) {
       return { provider: owners[0], fromEmail: owners[0].addresses.get(key)!, notRead: unread.map(nameOf).sort() };
     }
   }
   if (unread.length > 0) {
-    throw new Error(`${NOTHING_SENT} it is not known whether ${namesOf(unread)} sends from ${address}. ${unreadable(unread)}`);
+    throw new Error(`${NOTHING_SENT} it is not known whether ${namesOf(unread)} can send from ${address}. ${unreadable(unread)}`);
   }
 
   const disconnected = candidates.filter((provider) => provider.state === "not_connected" && holds(provider));
   if (disconnected.length > 0) {
-    throw new Error(
-      `${NOTHING_SENT} ${namesOf(disconnected)}, which sends from ${address}, is not connected. Connect it, then try again.`,
-    );
+    const state = disconnected.length > 1 ? "which are not connected. Connect one of them" : "which is not connected. Connect it";
+    throw new Error(`${NOTHING_SENT} ${address} belongs to ${namesOf(disconnected)}, ${state}, then try again.`);
   }
   throw new Error(
     connectorId

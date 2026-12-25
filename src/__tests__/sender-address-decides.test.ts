@@ -26,11 +26,18 @@ type Setup = {
   customFrom?: boolean;
   /** The account's address is its own, but its state does not state it. */
   hidesAccount?: boolean;
+  /** What a call of the provider answers, as it is, in place of a good answer. */
+  answers?: { status?: () => unknown; list?: () => unknown; reply?: () => unknown; receipt?: () => unknown };
+  /** Parts of the definition, as they are. */
+  definition?: Record<string, unknown>;
 };
 
 /** What left: the provider's package, the address the mail really carries, and
  *  the person whose account sent. */
 const sent = vi.fn((_packageName: string, _from: string | undefined, _userId: string | undefined) => undefined);
+
+/** Each question a provider was asked before the mail left. */
+const read = vi.fn((_packageName: string, _what: "state" | "addresses") => undefined);
 
 function provider(
   packageName: string,
@@ -38,7 +45,7 @@ function provider(
   accountEmail: string,
   setup: Setup = {},
 ): Provider {
-  const { status = "connected", aliases = [], hidesAccount = false } = setup;
+  const { status = "connected", aliases = [], hidesAccount = false, answers = {}, definition = {} } = setup;
   const supportsCustomFrom = "customFrom" in setup ? setup.customFrom : connectionScope === "user";
   const name = packageName.slice("@example/".length);
   return {
@@ -52,19 +59,25 @@ function provider(
         settingsHref: "",
         connectionScope,
         ...(supportsCustomFrom === undefined ? {} : { supportsCustomFrom }),
+        ...definition,
       },
       getStatus: async () => {
+        read(packageName, "state");
+        if (answers.status) return answers.status() as never;
         if (status === "fails") throw new Error("the store is down");
         return { status, accountEmail: hidesAccount ? undefined : accountEmail };
       },
       listFromAddresses: async () => {
+        read(packageName, "addresses");
+        if (answers.list) return answers.list() as never;
         if (aliases === "fails") throw new Error("the list is down");
         return aliases.map((email) => ({ email }));
       },
-      findReply: async () => null,
+      findReply: async () => (answers.reply ? answers.reply() : null) as never,
       send: async (message: EmailSystemMessage, options?: { userId?: string }) => {
         // Without custom senders it sends from its own address, whatever the mail names.
         sent(packageName, (supportsCustomFrom === true && message.fromEmail) || accountEmail, options?.userId);
+        if (answers.receipt) return answers.receipt() as never;
         return { providerId: name, providerMessageId: "m-1", providerThreadId: "t-1", sentAt: "2026-12-25T10:00:00.000Z" };
       },
     },
@@ -84,13 +97,13 @@ type Host = {
 
 const recorded = vi.fn(async (_input: { msg: EmailSystemMessage; routing: Record<string, unknown> }) => undefined);
 
-/** `email_send` on both registration roads of one host. */
+/** `email_send` on both registration roads of one host, and the check for answers. */
 function emailSend({
   providers,
   mayUse = async () => ({ allowed: true }),
   person = { userId: "u-1", organizationId: "o-1" },
   offersAccessRule = true,
-}: Host): Record<"module" | "register(ctx)", Handler> {
+}: Host): Record<"module" | "register(ctx)" | "replies", Handler> {
   const tools = new Map<string, Handler>();
   const routing = {
     applyDevModeOverride: (message: EmailSystemMessage) => message,
@@ -116,7 +129,7 @@ function emailSend({
     { registerTool: (_name: string, _config: unknown, handler: Handler) => void (ofModule = handler) },
     async () => ({ userId: person.userId, orgId: person.organizationId }),
   );
-  return { module: ofModule!, "register(ctx)": tools.get("email_send")! };
+  return { module: ofModule!, "register(ctx)": tools.get("email_send")!, replies: tools.get("email_replies_check")! };
 }
 
 const MAIL = { to: "bob@example.net", subject: "Hello", textBody: "Body" };
@@ -157,6 +170,7 @@ const refuses = (from: string | undefined, reason: string, call: Record<string, 
 beforeEach(() => {
   sent.mockClear();
   recorded.mockClear();
+  read.mockClear();
   vi.spyOn(console, "warn").mockImplementation(() => undefined);
 });
 
@@ -181,13 +195,13 @@ describe("the owner of the sender address sends", () => {
   describe("one address with two mailboxes: neither", () => {
     each(
       () => [mailbox(), provider(OTHER_MAILBOX, "user", "sales@example.com")],
-      refuses("sales@example.com", "mailbox and other-mailbox both send from sales@example.com"),
+      refuses("sales@example.com", "mailbox and other-mailbox each send from sales@example.com"),
     );
   });
   describe("a mailbox that is not connected owns nothing", () => {
     each(
       () => [mailbox({ status: "not_connected" }), service()],
-      refuses("ada@example.com", "mailbox, which sends from ada@example.com, is not connected"),
+      refuses("ada@example.com", "ada@example.com belongs to mailbox, which is not connected"),
     );
   });
   describe("a mailbox that cannot be read is named when nobody else is known to own the address", () => {
@@ -202,7 +216,7 @@ describe("the owner of the sender address sends", () => {
   describe("two known owners stay two, also beside a provider that cannot be read", () => {
     each(
       () => [mailbox(), provider(OTHER_MAILBOX, "user", "ada@example.com"), service("s@example.com", { status: "fails" })],
-      refuses("ada@example.com", "mailbox and other-mailbox both send from ada@example.com"),
+      refuses("ada@example.com", "mailbox and other-mailbox each send from ada@example.com"),
     );
   });
 });
@@ -250,8 +264,8 @@ describe("what is known about a provider decides", () => {
     { status: ON, account: KNOWN, aliases: LISTED, customFrom: CUSTOM, own: "owns", alias: "owns", none: OWN },
     { status: ON, account: KNOWN, aliases: UNLISTED, customFrom: CUSTOM, own: "owns", alias: "may own", none: OWN },
     { status: ON, account: KNOWN, aliases: ANY.aliases, customFrom: FIXED, own: "owns", alias: "no", none: OWN },
-    { status: ON, account: HIDDEN, aliases: LISTED, customFrom: CUSTOM, own: "no", alias: "owns", none: ALIAS },
-    { status: ON, account: HIDDEN, aliases: UNLISTED, customFrom: CUSTOM, own: "may own", alias: "may own", none: UNREAD },
+    { status: ON, account: HIDDEN, aliases: LISTED, customFrom: CUSTOM, own: "no", alias: "owns", none: UNSAID },
+    { status: ON, account: HIDDEN, aliases: UNLISTED, customFrom: CUSTOM, own: "may own", alias: "may own", none: UNSAID },
     { status: ON, account: HIDDEN, aliases: ANY.aliases, customFrom: FIXED, own: "no", alias: "no", none: UNSAID },
   ];
 
@@ -294,14 +308,14 @@ describe("what is known about a provider decides", () => {
                     owns: sends(from, ASKED),
                     "may own": refuses(from, "asked could not be read"),
                     no: refuses(from, `sends from ${from}`),
-                    "off, known": refuses(from, `asked, which sends from ${from}, is not connected`),
+                    "off, known": refuses(from, `${from} belongs to asked, which is not connected`),
                     off: refuses(from, `you can use sends from ${from}`),
                   }[relation];
                   await ask([asked], from, alone);
 
                   // Beside another owner of the same kind.
                   const besidePeer = {
-                    owns: refuses(from, `asked and peer both send from ${from}`),
+                    owns: refuses(from, `asked and peer each send from ${from}`),
                     "may own": sends(from, PEER, {}, from, ["asked"]),
                     no: sends(from, PEER),
                     "off, known": sends(from, PEER),
@@ -318,14 +332,18 @@ describe("what is known about a provider decides", () => {
                 }
 
                 const { none } = row;
-                const own = none === OWN || none === ALIAS;
-                await ask([asked], undefined, own ? sends(undefined, ASKED, {}, none) : refuses(undefined, none));
+                await ask([asked], undefined, none === OWN ? sends(undefined, ASKED, {}, OWN) : refuses(undefined, none));
                 await ask(
                   [asked, provider(NEXT, otherKind, "next@example.com")],
                   undefined,
                   none === OUT
                     ? sends(undefined, NEXT, {}, "next@example.com")
-                    : refuses(undefined, "asked and next can send. Name the address"),
+                    : refuses(
+                        undefined,
+                        none === UNREAD
+                          ? "next can send, and it is not known whether asked can. Name the address"
+                          : "asked and next can send. Name the address",
+                      ),
                 );
               });
             }
@@ -336,9 +354,13 @@ describe("what is known about a provider decides", () => {
     expect(rows.reduce((sum, n) => sum + n)).toBe(3 * 2 * 2 * 3);
   });
 
-  it("a call that names the owner asks no other provider, so none is reported", async () => {
+  it("a call that names the provider and the address asks no other provider, so none is reported", async () => {
     const list = [provider(ASKED, "user", OWN, { aliases: "fails" }), provider(PEER, "user", ALIAS)];
-    await ask(list, ALIAS, sends(ALIAS, PEER, { connectorId: "peer" }));
+    await ask(list, ALIAS, async (send) => {
+      read.mockClear();
+      await sends(ALIAS, PEER, { connectorId: " peer " })(send);
+      expect(read.mock.calls).toEqual([[PEER, "state"], [PEER, "addresses"]]);
+    });
   });
 });
 
@@ -423,6 +445,195 @@ describe("only providers the person may use take part", () => {
   describe("a call that belongs to no organization", () => {
     each(() => [mailbox()], refuses("ada@example.com", "belongs to no organization"), { person: { userId: "u-1" } });
   });
+});
+
+// Every value a provider answers with, good and bad. A value without its form is
+// "could not be read"; whatever else is known about the provider stays known.
+describe("each value a provider answers with", () => {
+  const OWN = "own@example.com";
+  const ALIAS = "alias@example.com";
+  type Relation = "owns" | "may own" | "no" | "off";
+  type Case = [value: string, setup: Setup, own: Relation, alias: Relation, without: string];
+  const status = (answer: unknown): Setup => ({ aliases: [ALIAS], answers: { status: () => answer } });
+  const account = (accountEmail: unknown) => status({ status: "connected", accountEmail });
+  const list = (answer: unknown): Setup => ({ answers: { list: () => answer } });
+  const show = (value: unknown) => JSON.stringify(value) ?? "undefined";
+  const UNSAID = "asked does not say which address is its own. Name the address to send from.";
+  const UNREAD = "asked could not be read. Check that it is connected, then try again.";
+  const OUT = "you have no connected mailbox and no sending service you can use.";
+
+  const CASES: Case[] = [
+    // The state.
+    ...[undefined, null, "connected", 5, [], {}, { status: null }, { status: 1 }, { status: "" }, { status: "Connected" }, { status: "constructor" }, { status: "odd", accountEmail: OWN }].map(
+      (answer): Case => [`state ${show(answer)}`, status(answer), "may own", "may own", UNREAD],
+    ),
+    ...["incomplete", "not_connected"].map(
+      (state): Case => [`state ${state}`, status({ status: state, accountEmail: OWN }), "off", "off", OUT],
+    ),
+    // The account's address.
+    ...[undefined, null, "", "  "].map((email): Case => [`account ${show(email)}`, account(email), "no", "owns", UNSAID]),
+    ...[5, {}, [OWN], "Ada", `Ada <${OWN}>`, `${OWN}, x@example.com`, `${OWN}\nBcc: x@example.com`].map(
+      (email): Case => [`account ${show(email)}`, account(email), "may own", "owns", UNSAID],
+    ),
+    ["account in blanks", account(` ${OWN} `), "owns", "owns", OWN],
+    ["account in other letters", account("Own@Example.com"), "owns", "owns", "Own@Example.com"],
+    // The list of further addresses.
+    ...[undefined, null, {}, "x", 5].map((answer): Case => [`list ${show(answer)}`, list(answer), "owns", "may own", OWN]),
+    ...[undefined, null, 5, ALIAS, {}, { email: null }, { email: "" }, { email: " " }, { email: 5 }, { email: "Ada" }, { email: `Ada <${ALIAS}>` }].flatMap(
+      (row): Case[] => [
+        [`list with ${show(row)}`, list([row]), "owns", "may own", OWN],
+        [`list with ${show(row)} beside a good address`, list([row, { email: ALIAS }]), "owns", "owns", OWN],
+      ],
+    ),
+    ["an empty list", list([]), "owns", "no", OWN],
+    ["a list with each address twice", list([ALIAS, ALIAS.toUpperCase(), ` ${ALIAS} `, OWN.toUpperCase()].map((email) => ({ email }))), "owns", "owns", OWN],
+    ["a list with a name of the wrong type", list([{ email: ALIAS, displayName: 5 }]), "owns", "owns", OWN],
+    // The definition.
+    ...[true, null, 5, "User"].map(
+      (connectionScope): Case => [`scope ${show(connectionScope)}`, { aliases: [ALIAS], definition: { connectionScope } }, "owns", "owns", OWN],
+    ),
+    ...[null, 1, "true"].map(
+      (supportsCustomFrom): Case => [`custom sender ${show(supportsCustomFrom)}`, { aliases: [ALIAS], definition: { supportsCustomFrom } }, "owns", "no", OWN],
+    ),
+  ];
+
+  for (const [value, setup, own, alias, without] of CASES) {
+    it(value, async () => {
+      const asked = provider("@example/asked", "user", OWN, setup);
+      const mailbox = asked.impl.definition.connectionScope === "user";
+      const spelled = setup.answers?.status && value.includes("other letters") ? "Own@Example.com" : OWN;
+      const { module: send, replies } = emailSend({ providers: [asked, provider("@example/none", "user", "none@example.com")] });
+      const clear = () => [sent, recorded, read].forEach((mock) => mock.mockClear());
+
+      for (const [from, relation] of [[OWN, own], [ALIAS, alias]] as const) {
+        clear();
+        await {
+          owns: sends(from, "@example/asked", {}, from === OWN ? spelled : ALIAS),
+          "may own": refuses(from, `it is not known whether asked can send from ${from}. asked could not be read.`),
+          no: refuses(from, `no mailbox or sending service you can use sends from ${from}.`),
+          off: refuses(from, `${from} belongs to asked, which is not connected.`),
+        }[relation](send);
+
+        // The check for answers reads the same mailbox, or says that it cannot tell.
+        const checked = (await replies({
+          entries: [{ recipientEmail: "bob@example.net", senderEmail: from, sentAfter: "2026-12-01T00:00:00Z" }],
+        })) as { items: { answer: string; reason?: string }[] };
+        const [item] = checked.items;
+        if (relation === "owns" && mailbox) expect(item.answer).toBe("not_answered");
+        else expect(item).toMatchObject({ answer: "cannot_tell", reason: expect.stringMatching(/\.$/) });
+      }
+
+      // A known owner beside it is not stopped.
+      if (alias !== "owns") {
+        clear();
+        const beside = emailSend({ providers: [asked, provider("@example/next", mailbox ? "instance" : "user", ALIAS)] }).module;
+        await sends(ALIAS, "@example/next", {}, ALIAS, alias === "may own" ? ["asked"] : undefined)(beside);
+      }
+
+      clear();
+      const alone = emailSend({ providers: [asked] }).module;
+      await (without.includes(" ") ? refuses(undefined, without) : sends(undefined, "@example/asked", {}, without))(alone);
+    });
+  }
+
+  it("a registration without an id, a name or a function is no provider", async () => {
+    const good = provider("@example/asked", "user", OWN);
+    const without = (part: object) => ({ ...good, impl: { ...good.impl, ...part } as EmailConnector });
+    const bad = [undefined, null, 5, "", "  "].flatMap((value) => [
+      without({ definition: { ...good.impl.definition, connectorId: value } }),
+      without({ definition: { ...good.impl.definition, name: value } }),
+      without({ definition: value }),
+      without({ send: value }),
+      without({ findReply: value }),
+      without({ getStatus: value }),
+      { ...good, impl: value as never },
+    ]);
+    await refuses(OWN, "no mailbox or sending service you can use sends from")(emailSend({ providers: bad }).module);
+    await sends(OWN, "@example/asked")(emailSend({ providers: [...bad, good] }).module);
+  });
+
+  it("a list that is no function cannot be read, and a missing one is none", async () => {
+    for (const [value, reason] of [["x", "asked could not be read"], [5, "asked could not be read"], [null, "sends from"], [undefined, "sends from"]] as const) {
+      const asked = provider("@example/asked", "user", OWN);
+      Object.assign(asked.impl, { listFromAddresses: value });
+      const { module: send } = emailSend({ providers: [asked] });
+      await refuses(ALIAS, reason)(send);
+      await sends(OWN, "@example/asked")(send);
+      sent.mockClear();
+      recorded.mockClear();
+    }
+  });
+
+  it("an id in other letters is another id, and a blank one names nobody", async () => {
+    const { module: send } = emailSend({ providers: [provider("@example/asked", "user", OWN)] });
+    await refuses(OWN, '"Asked" is not an email provider you can use', { connectorId: "Asked" })(send);
+    await sends(OWN, "@example/asked", { connectorId: "  " })(send);
+  });
+
+  it("the answer to a mail counts only with a time", async () => {
+    const answerTo = async (reply: unknown) => {
+      const asked = provider("@example/asked", "user", OWN, { answers: { reply: () => reply } });
+      const entry = { recipientEmail: "bob@example.net", senderEmail: OWN, sentAfter: "2026-12-01T00:00:00Z" };
+      const { items } = (await emailSend({ providers: [asked] }).replies({ entries: [entry] })) as { items: { answer: string }[] };
+      return items[0].answer;
+    };
+    expect(await answerTo(null)).toBe("not_answered");
+    expect(await answerTo({ receivedAt: "2026-12-25T10:00:00.000Z" })).toBe("answered");
+    for (const bad of [undefined, 5, "", "x", [], {}, { receivedAt: null }, { receivedAt: 5 }, { receivedAt: "" }, { receivedAt: "soon" }]) {
+      expect([bad, await answerTo(bad)]).toEqual([bad, "cannot_tell"]);
+    }
+  });
+
+  it("a mail that left is not reported as failed, whatever the receipt and the record do", async () => {
+    for (const receipt of [undefined, null, {}, "x"]) {
+      for (const record of [async () => undefined, () => { throw new Error("no record"); }]) {
+        recorded.mockImplementation(record as never);
+        sent.mockClear();
+        const { module: send } = emailSend({ providers: [provider("@example/asked", "user", OWN, { answers: { receipt: () => receipt } })] });
+        await send({ ...MAIL, fromEmail: OWN });
+        expect(sent).toHaveBeenCalledTimes(1);
+      }
+    }
+    recorded.mockImplementation(async () => undefined);
+  });
+});
+
+// Every sentence a person can get when nothing was sent, in full.
+describe("each message", () => {
+  const down: Setup = { status: "fails" };
+  const at = (packageName: string, setup?: Setup) => provider(packageName, "user", "ada@example.com", setup);
+  const named = (packageName: string, connectorId: string) => at(packageName, { definition: { name: "Mail", connectorId } });
+  const call = { fromEmail: "ada@example.com" };
+  const MESSAGES: [Host, Record<string, unknown>, string][] = [
+    [{ providers: [] }, RUN_ITEM, "No email was sent: the call does not name the address to send from."],
+    [{ providers: [] }, {}, "No email was sent: you have no connected mailbox and no sending service you can use."],
+    [{ providers: [at("@example/a", down)] }, {}, "No email was sent: a could not be read. Check that it is connected, then try again."],
+    [{ providers: [at("@example/a", down), at("@example/b", down)] }, {}, "No email was sent: a and b could not be read. Check that they are connected, then try again."],
+    [{ providers: [at("@example/a"), at("@example/b"), at("@example/c")] }, {}, "No email was sent: a, b and c can send. Name the address to send from."],
+    [{ providers: [at("@example/a"), at("@example/b", down)] }, {}, "No email was sent: a can send, and it is not known whether b can. Name the address to send from."],
+    [{ providers: [at("@example/a", { hidesAccount: true })] }, {}, "No email was sent: a does not say which address is its own. Name the address to send from."],
+    [{ providers: [at("@example/a")] }, { connectorId: "x" }, 'No email was sent: "x" is not an email provider you can use.'],
+    [{ providers: [at("@example/a")] }, { ...call, connectorId: "x" }, 'No email was sent: "x" is not an email provider you can use.'],
+    [{ providers: [at("@example/a")] }, { fromEmail: "x@example.com", connectorId: "a" }, "No email was sent: a cannot send from x@example.com."],
+    [{ providers: [at("@example/a"), at("@example/b")] }, call, "No email was sent: a and b each send from ada@example.com. Name one of them."],
+    [{ providers: [named("@example/a", "mail"), named("@example/b", "mail")] }, { ...call, connectorId: "mail" }, "No email was sent: Mail (@example/a) and Mail (@example/b) each send from ada@example.com. Disconnect all but one of them."],
+    [{ providers: [at("@example/a", down)] }, call, "No email was sent: it is not known whether a can send from ada@example.com. a could not be read. Check that it is connected, then try again."],
+    [{ providers: [at("@example/a", { status: "not_connected" })] }, call, "No email was sent: ada@example.com belongs to a, which is not connected. Connect it, then try again."],
+    [{ providers: [at("@example/a", { status: "not_connected" }), at("@example/b", { status: "not_connected" })] }, call, "No email was sent: ada@example.com belongs to a and b, which are not connected. Connect one of them, then try again."],
+    [{ providers: [] }, call, "No email was sent: no mailbox or sending service you can use sends from ada@example.com. Connect the mailbox of that address, or refresh its sending addresses."],
+    [{ providers: [], person: {} }, call, "No email was sent: the call or run belongs to no person, so there is no mailbox to send from. Start it as a signed-in person."],
+    [{ providers: [], person: { userId: "u-1" } }, call, "No email provider can be used: the call or run belongs to no organization."],
+    [{ providers: [], offersAccessRule: false }, call, "No email provider can be used: this Cinatra does not say who may use one. An administrator must update Cinatra."],
+  ];
+  for (const [host, asked, message] of MESSAGES) {
+    it(message, async () => {
+      const roads = emailSend(host);
+      for (const send of [roads.module, roads["register(ctx)"]]) {
+        await expect(send({ ...MAIL, ...asked })).rejects.toThrow(new Error(message));
+      }
+      expect(sent).not.toHaveBeenCalled();
+    });
+  }
 });
 
 describe("the record of a sent mail", () => {

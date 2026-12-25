@@ -18,17 +18,13 @@
 
 import { z } from "zod";
 import type { EmailConnector } from "../contract";
-import { addressKey, isPersonalMailbox, type PersonsEmailProvider } from "../providers";
+import { addressKey, answerTimeOf, isPersonalMailbox, PLAIN_ADDRESS, type PersonsEmailProvider } from "../providers";
 
 export const EMAIL_REPLIES_CHECK_TOOL_NAME = "email_replies_check";
 export const EMAIL_REPLIES_CHECK_MAX_ENTRIES = 50;
 
 /** Entries looked up at the same time, so one call does not flood a mailbox. */
 const PARALLEL_LOOKUPS = 5;
-
-// One plain address. Characters that structure an address list or a mailbox
-// search are refused: the address becomes part of the provider's search.
-const PLAIN_ADDRESS = /^[^\s@<>(),:;"\\[\]{}]+@[^\s@<>(),:;"\\[\]{}]+$/;
 
 const address = (field: string, whose: string) =>
   z
@@ -119,11 +115,10 @@ async function findAnswer(
 ): Promise<string | null> {
   const { recipientEmail, sentAfter } = entry;
   const providerThreadId = entry.providerThreadId?.trim();
-  const match =
-    (providerThreadId
-      ? await provider.findReply({ providerThreadId, recipientEmail, sentAfter, userId })
-      : null) ?? (await provider.findReply({ recipientEmail, sentAfter, userId }));
-  return match ? new Date(match.receivedAt).toISOString() : null;
+  const inThread = providerThreadId
+    ? answerTimeOf(await provider.findReply({ providerThreadId, recipientEmail, sentAfter, userId }))
+    : null;
+  return inThread ?? answerTimeOf(await provider.findReply({ recipientEmail, sentAfter, userId }));
 }
 
 /** The answer for one entry. "Not answered" needs a read of every mailbox that may hold an answer. */

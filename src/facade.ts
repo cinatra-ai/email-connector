@@ -74,9 +74,10 @@ export interface EmailTransportCorrelation {
  * impls via `configureEmailSystem`.
  */
 export interface EmailSystemDeps {
-  /** The live providers the person may use, with their addresses. Rejects when
-   *  that cannot be said; nothing is sent then. */
-  readProviders: (person: EmailPerson) => Promise<PersonsEmailProvider[]>;
+  /** The live providers the person may use, with their addresses; only the ones
+   *  with `connectorId` when it is given, and no other one is asked. Rejects
+   *  when that cannot be said; nothing is sent then. */
+  readProviders: (person: EmailPerson, connectorId?: string) => Promise<PersonsEmailProvider[]>;
 
   /**
    * Dev-mode override: if dev mode is enabled, rewrite to/cc/bcc to the
@@ -195,10 +196,13 @@ export async function sendEmailThroughSystem(
         "Start it as a signed-in person.",
     );
   }
-  const providers = await deps.readProviders({ userId, orgId });
+  const connectorId = opts?.connectorId?.trim() || undefined;
+  // A call that names the provider and the address concerns that provider only.
+  // Without an address the number of usable providers decides, so all are read.
+  const providers = await deps.readProviders({ userId, orgId }, msg.fromEmail?.trim() ? connectorId : undefined);
   const { provider, fromEmail, notRead } = chooseSender(providers, {
     fromEmail: msg.fromEmail,
-    connectorId: opts?.connectorId,
+    connectorId,
     addressRequired: opts?.addressRequired,
   });
   const outgoing = deps.applyDevModeOverride({ ...msg, fromEmail });
@@ -206,8 +210,9 @@ export async function sendEmailThroughSystem(
 
   // Best-effort sent-email object write. The send already succeeded;
   // failure here is logged but never thrown.
-  if (deps.saveSentEmailObject) {
-    void deps.saveSentEmailObject({
+  const { saveSentEmailObject } = deps;
+  if (saveSentEmailObject) {
+    void Promise.resolve().then(() => saveSentEmailObject({
       msg: outgoing,
       receipt,
       routing: {
@@ -218,7 +223,7 @@ export async function sendEmailThroughSystem(
       },
       // Present only when the caller supplied it (cinatra#1456).
       ...(opts?.correlation ? { correlation: opts.correlation } : {}),
-    }).catch((err) => {
+    })).catch((err) => {
       console.warn(
         `[email-connector] sent-email object write failed (send succeeded): ${err instanceof Error ? err.message : String(err)}`,
       );
