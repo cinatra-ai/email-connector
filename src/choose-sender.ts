@@ -1,7 +1,10 @@
 import type { EmailConnector } from "./contract";
 
 function plainAddress(value: string): string {
-  return (value.match(/<([^>]*)>/)?.[1] ?? value).trim().toLowerCase();
+  const open = value.indexOf("<");
+  const close = value.indexOf(">", open + 1);
+  const address = open >= 0 && close >= 0 ? value.slice(open + 1, close) : value;
+  return address.trim().toLowerCase();
 }
 
 type Ownership = "owns" | "off" | "no" | "unknown";
