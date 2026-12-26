@@ -3,6 +3,7 @@ import "server-only";
 // Route by sender address when given, otherwise by provider, identity or
 // registration order. Apply the development override and record successful sends.
 
+import { errorText } from "./error-text";
 import { chooseSender } from "./choose-sender";
 import type { EmailSendReceipt, EmailSystemMessage } from "./contract";
 import type { EmailProviderEntry } from "./providers";
@@ -152,16 +153,14 @@ export type EmailSendResult = Omit<EmailSendReceipt, "providerMessageId"> & {
 
 const RECEIPT_IDS = ["providerMessageId", "providerThreadId", "internetMessageId"] as const;
 
-/** What is known of a mail that left. A receipt without its form never makes the
- *  send an error: that would invite sending the mail again. */
-function readReceipt(receipt: unknown, connectorId: string): Omit<EmailSendResult, "sent" | "notRead"> {
-  const said = (typeof receipt === "object" && receipt !== null ? receipt : {}) as Record<string, unknown>;
-  const text = (key: string) => (typeof said[key] === "string" && said[key].trim() ? (said[key] as string) : undefined);
-  return {
-    providerId: text("providerId") ?? connectorId,
-    ...Object.fromEntries(RECEIPT_IDS.flatMap((key) => (text(key) ? [[key, text(key)]] : []))),
-    sentAt: text("sentAt") ?? new Date().toISOString(),
-  };
+function receiptText(receipt: unknown, key: keyof EmailSendReceipt): string | undefined {
+  if (typeof receipt !== "object" || receipt === null) return undefined;
+  try {
+    const value = (receipt as EmailSendReceipt)[key];
+    return typeof value === "string" && value.trim() ? value : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** Send once and let the provider's own errors reach the caller. */
@@ -192,41 +191,45 @@ export async function sendEmailThroughSystem(
     );
   }
   const { fromEmail: requested, ...mail } = msg;
-  const address = requested?.trim();
   const senderIdentityId = opts?.senderIdentityId;
   let connectorId = opts?.connectorId?.trim() || undefined;
-  if (!address && !connectorId) {
+  if (!requested?.trim() && !connectorId) {
     connectorId = (await deps.resolveConnectorId({ senderIdentityId, userId, orgId })) ?? undefined;
   }
-  const { provider, fromEmail, notRead } = await chooseSender(deps.listProviders(), userId, connectorId, address);
+  const { provider, fromEmail, notRead } = await chooseSender(deps.listProviders(), userId, connectorId, requested);
   const outgoing = deps.applyDevModeOverride(fromEmail ? { ...mail, fromEmail } : mail);
-  const { definition } = provider.connector;
-  const original = await provider.connector.send(outgoing, { userId });
-  const receipt = readReceipt(original, definition.connectorId);
-
-  // The host keys every record by message id. Without a named sender,
-  // pass the original receipt through when that id is usable.
+  const { connectorId: id, name } = provider.connector.definition;
+  const { packageName: providerPackageName } = provider;
   const { saveSentEmailObject } = deps;
-  const { providerMessageId } = receipt;
-  if (saveSentEmailObject && !providerMessageId) {
-    console.warn(`[email-connector] no record of a sent email: ${definition.name} named no message id (send succeeded)`);
-  } else if (saveSentEmailObject) {
-    void Promise.resolve().then(() => saveSentEmailObject({
-      msg: outgoing,
-      receipt: address && providerMessageId ? { ...receipt, providerMessageId } : original,
-      routing: {
-        connectorId: definition.connectorId,
-        providerPackageName: provider.packageName,
-        senderIdentityId,
-        userId,
-        orgId,
-      },
-      // Present only when the caller supplied it (cinatra#1456).
-      ...(opts?.correlation ? { correlation: opts.correlation } : {}),
-    })).catch((err) => {
-      console.warn(
-        `[email-connector] sent-email object write failed (send succeeded): ${err instanceof Error ? err.message : String(err)}`,
-      );
+  const original = await provider.connector.send(outgoing, { userId });
+  const receipt: Omit<EmailSendResult, "sent" | "notRead"> = {
+    providerId: receiptText(original, "providerId") ?? id,
+    sentAt: receiptText(original, "sentAt") ?? new Date().toISOString(),
+  };
+  for (const key of RECEIPT_IDS) {
+    const value = receiptText(original, key);
+    if (value) receipt[key] = value;
+  }
+
+  if (saveSentEmailObject) {
+    void Promise.resolve().then(() => {
+      const { providerMessageId } = receipt;
+      if (!providerMessageId) {
+        console.warn(`[email-connector] no record of a sent email: ${name} named no message id (send succeeded)`);
+        return;
+      }
+      return saveSentEmailObject({
+        msg: outgoing,
+        receipt: { ...receipt, providerMessageId },
+        routing: { connectorId: id, providerPackageName, senderIdentityId, userId, orgId },
+        ...(opts?.correlation ? { correlation: opts.correlation } : {}),
+      });
+    }).catch((err) => {
+      try {
+        console.warn(`[email-connector] sent-email object write failed (send succeeded): ${errorText(err)}`);
+      } catch {
+        // Logging is best effort too.
+      }
     });
   }
 

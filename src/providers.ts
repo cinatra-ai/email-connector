@@ -2,6 +2,8 @@
 // needs ownership checks. A connected provider owns its account address
 // and, if it supports custom senders, the addresses it lists.
 
+import { domainToASCII } from "node:url";
+import { errorText } from "./error-text";
 import type { EmailConnector } from "./contract";
 
 /** A live provider with the package it registered under. Two providers may
@@ -46,45 +48,16 @@ export function isPersonalMailbox({ connector }: EmailProviderEntry): boolean {
   return connector.definition.connectionScope === "user";
 }
 
-// One unquoted local part and at least two domain labels, including IDNs.
-const local = /^[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+$/u;
-const label = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?$/u;
-
-export function addressKey(address: string): string {
-  const lower = address.trim().toLowerCase();
-  try {
-    const [user, domain] = addressOf(address).split("@");
-    // A fixed last label keeps URL from interpreting numeric domains as IPv4.
-    const suffix = ".example";
-    const host = new URL(`https://${domain}${suffix}`).hostname;
-    return `${user.toLowerCase()}@${host.slice(0, -suffix.length)}`;
-  } catch {
-    return lower;
-  }
-}
-
-function warnUnread(entry: EmailProviderEntry, what: string, err: unknown): void {
-  console.warn(
-    `[email-connector] reading ${what} of ${entry.connector.definition.name} failed: ` +
-      `${err instanceof Error ? err.message : String(err)}`,
-  );
-}
-
-/** The address a provider answered with, or an Error when it is not one plain address. */
-function addressOf(value: unknown): string {
-  const raw = typeof value === "string" ? value : "";
-  const address = raw.trim();
-  const [user, domain, extra] = address.split("@");
-  if (
-    /[\r\n]/.test(raw) ||
-    extra !== undefined ||
-    !domain?.includes(".") ||
-    !user.split(".").every((part) => local.test(part)) ||
-    !domain.split(".").every((part) => label.test(part))
-  ) {
-    throw new Error("the answer holds something that is not an email address");
-  }
-  return address;
+/** Keep the provider's spelling for delivery and compare the ASCII domains. */
+export function readAddress(value: unknown) {
+  if (typeof value !== "string" || /[\x00-\x1f\x7f-\x9f]/.test(value)) return;
+  const address = value.trim();
+  const [local, domain, extra] = address.split("@");
+  if (!domain || extra !== undefined || /[\s/\\?#%]/.test(domain)) return;
+  if (local.split(".").includes("") || /[\s"(),:;<>[\]\\]/.test(local)) return;
+  const ascii = domainToASCII(domain);
+  if (!/^[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)+$/.test(ascii)) return;
+  return { address, key: local.toLowerCase() + "@" + ascii };
 }
 
 const STATES = new Map<unknown, PersonsEmailProvider["state"]>([
@@ -96,8 +69,10 @@ const STATES = new Map<unknown, PersonsEmailProvider["state"]>([
 async function readProvider(entry: EmailProviderEntry, userId: string): Promise<PersonsEmailProvider> {
   const { connector } = entry;
   const addresses = new Map<string, string>();
-  const add = (address: string) => {
-    const key = addressKey(address);
+  const add = (value: unknown) => {
+    const parsed = readAddress(value);
+    if (!parsed) throw new Error("the answer holds something that is not an email address");
+    const { address, key } = parsed;
     if (!addresses.has(key)) addresses.set(key, address);
   };
   let addressesComplete = true;
@@ -106,7 +81,7 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
     try {
       await step();
     } catch (err) {
-      warnUnread(entry, what, err);
+      console.warn(`[email-connector] reading ${what} of ${connector.definition.name} failed: ${errorText(err)}`);
       addressesComplete = false;
     }
   };
@@ -124,7 +99,7 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
     const stated = (status as { accountEmail?: unknown }).accountEmail;
     // An account without an address says so by leaving it out or blank.
     if (stated === undefined || stated === null || (typeof stated === "string" && !stated.trim())) return;
-    add(addressOf(stated));
+    add(stated);
   });
 
   if (connector.definition.supportsCustomFrom === true) {
@@ -134,7 +109,7 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
       const listed: unknown = await connector.listFromAddresses({ userId });
       if (!Array.isArray(listed)) throw new Error("the answer is not a list");
       for (const row of listed) {
-        await attempt("a sending address", () => add(addressOf(isObject(row) ? row.email : undefined)));
+        await attempt("a sending address", () => add(isObject(row) ? row.email : undefined));
       }
     });
   }

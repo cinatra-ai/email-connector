@@ -51,6 +51,26 @@ beforeEach(() => {
   configureEmailSystem(baseDeps());
 });
 
+it("uses the routing and writer captured before delivery", async () => {
+  const deps = baseDeps();
+  const entry = deps.listProviders()[0];
+  deps.listProviders = () => [entry];
+  const fail = () => { throw new Error("read after send"); };
+  vi.mocked(entry.connector.send).mockImplementationOnce(async () => {
+    Object.defineProperties(entry.connector.definition, { connectorId: { get: fail }, name: { get: fail } });
+    Object.defineProperty(entry, "packageName", { get: fail });
+    Object.defineProperty(deps, "saveSentEmailObject", { get: fail });
+    return { ...RECEIPT, providerId: "" };
+  });
+  configureEmailSystem(deps);
+  const result = await sendEmailThroughSystem({ to: ["a@b.c"], subject: "s", textBody: "t" }, { userId: "u-1" });
+  expect(result).toStrictEqual({ sent: true, ...RECEIPT });
+  expect(saveCalls).toMatchObject([{
+    receipt: RECEIPT,
+    routing: { connectorId: "fakemail", providerPackageName: "@example/fakemail" },
+  }]);
+});
+
 describe("sendEmailThroughSystem — correlation forwarding (cinatra#1456)", () => {
   it("forwards campaign / contact / run correlation to the sent-email writer", async () => {
     await sendEmailThroughSystem(

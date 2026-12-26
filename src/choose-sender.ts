@@ -1,7 +1,7 @@
 // A named address decides who sends. Otherwise use the selected provider
 // or try providers in registration order.
 
-import { addressKey, isPersonalMailbox, readPersonsProviders, type EmailProviderEntry, type PersonsEmailProvider } from "./providers";
+import { readAddress, isPersonalMailbox, readPersonsProviders, type EmailProviderEntry, type PersonsEmailProvider } from "./providers";
 
 type ChosenSender = {
   provider: EmailProviderEntry;
@@ -33,7 +33,7 @@ export async function chooseSender(
   entries: readonly EmailProviderEntry[],
   userId: string,
   connectorId?: string,
-  address?: string,
+  requested?: string,
 ): Promise<ChosenSender> {
   const matches = (entry: EmailProviderEntry) => entry.connector.definition.connectorId === connectorId;
   const named = connectorId ? entries.find(matches) : undefined;
@@ -41,6 +41,7 @@ export async function chooseSender(
     throw new Error(`${NOTHING_SENT} "${connectorId}" is not an email provider you can use.`);
   }
 
+  const address = requested?.trim();
   if (!address) {
     if (named) return { provider: named, notRead: [] };
     if (!entries.length) {
@@ -62,8 +63,8 @@ export async function chooseSender(
 
   // A mailbox receives replies, so prefer it over a service with the same address.
   const candidates = await readPersonsProviders(named ? entries.filter(matches) : entries, userId);
-  const key = addressKey(address);
-  const holds = (provider: PersonsEmailProvider) => provider.addresses.has(key);
+  const key = readAddress(requested)?.key;
+  const holds = (provider: PersonsEmailProvider) => key !== undefined && provider.addresses.has(key);
   const mayHold = (provider: PersonsEmailProvider) =>
     provider.state === "unknown" || (provider.state === "connected" && !provider.addressesComplete && !holds(provider));
   const unread = candidates.filter(mayHold);
@@ -76,7 +77,7 @@ export async function chooseSender(
       throw new Error(`${NOTHING_SENT} ${namesOf(owners)} each send from ${address}. ${advice}`);
     }
     if (owners.length === 1) {
-      return { provider: owners[0], fromEmail: owners[0].addresses.get(key)!, notRead: unread.map(nameOf).sort() };
+      return { provider: owners[0], fromEmail: owners[0].addresses.get(key!)!, notRead: unread.map(nameOf).sort() };
     }
   }
   if (unread.length > 0) {
