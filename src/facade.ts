@@ -6,7 +6,7 @@ import "server-only";
 // The facade is the single chokepoint every outbound email goes through:
 //
 //   caller → sendEmailThroughSystem(msg, opts)
-//     → read the providers the person may use, with their addresses (./providers)
+//     → read provider connections and addresses for the person (./providers)
 //     → choose the owner of the sender address (./choose-sender)
 //     → apply dev-mode override
 //     → delegate to provider.send(msg, opts)
@@ -22,7 +22,7 @@ import "server-only";
 
 import { chooseSender } from "./choose-sender";
 import type { EmailSendReceipt, EmailSystemMessage } from "./contract";
-import type { EmailPerson, PersonsEmailProvider } from "./providers";
+import type { PersonsEmailProvider } from "./providers";
 
 // ---------------------------------------------------------------------------
 // Host-side persistence hooks (DI — host injects via configureEmailSystem)
@@ -68,16 +68,13 @@ export interface EmailTransportCorrelation {
 }
 
 /**
- * Host-side persistence + routing dependencies. The facade is provider-
- * neutral: it knows nothing about which DB shape stores email events or who
- * may use which provider. The connector's `register(ctx)` wires the concrete
- * impls via `configureEmailSystem`.
+ * The connector's `register(ctx)` wires the host's persistence and routing
+ * dependencies via `configureEmailSystem`.
  */
 export interface EmailSystemDeps {
-  /** The live providers the person may use, with their addresses; only the ones
-   *  with `connectorId` when it is given, and no other one is asked. Rejects
-   *  when that cannot be said; nothing is sent then. */
-  readProviders: (person: EmailPerson, connectorId?: string) => Promise<PersonsEmailProvider[]>;
+  /** Read connections and addresses for this person. When the call names a
+   *  provider, ask only providers with that connector id. */
+  readProviders: (userId: string, connectorId?: string) => Promise<PersonsEmailProvider[]>;
 
   /**
    * Dev-mode override: if dev mode is enabled, rewrite to/cc/bcc to the
@@ -183,11 +180,9 @@ function readReceipt(receipt: unknown, connectorId: string): Omit<EmailSendResul
 /**
  * Send an email from the provider that owns its sender address.
  *
- * Throws, with nothing sent, if (a) the call names no person, (b) it cannot be
- * said which providers that person may use, (c) no single usable provider owns
- * the sender address, or, for a call without one, neither the call nor there
- * being only one usable provider settles it (see `chooseSender`), or (d) the
- * provider's `send` throws.
+ * Refuses a call without a person or when `chooseSender` cannot determine
+ * a single provider and sender address. Errors from the provider's `send`
+ * propagate to the caller.
  */
 export async function sendEmailThroughSystem(
   msg: EmailSystemMessage,
@@ -218,7 +213,7 @@ export async function sendEmailThroughSystem(
   }
   const connectorId = opts?.connectorId?.trim() || undefined;
   // A call that names the provider concerns that provider only.
-  const providers = await deps.readProviders({ userId, orgId }, connectorId);
+  const providers = await deps.readProviders(userId, connectorId);
   const { provider, fromEmail, notRead } = chooseSender(providers, {
     fromEmail: msg.fromEmail,
     connectorId,

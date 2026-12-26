@@ -97,7 +97,6 @@ function ctxHandler(): Handler {
     capabilities: {
       resolveProviders: (key: string) => ({
           "@cinatra-ai/host:email-routing": [{ impl: routing }],
-          "@cinatra-ai/host:connector-access": [{ impl: { mayUseConnector: async () => ({ allowed: true }) } }],
           "email-send": [{ packageName: "@example/provider", impl: provider }],
         })[key] ?? [],
       registerProvider: vi.fn(),

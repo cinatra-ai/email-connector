@@ -7,7 +7,7 @@ import { z } from "zod";
 
 export const EMAIL_SEND_TOOL_DESCRIPTION =
   "Send a single email. The sender address decides which provider sends it: the acting " +
-  "person's own mailbox, or a sending service that person may use. When nobody owns the " +
+  "person's own mailbox, or a connected sending service. When nobody owns the " +
   "address, nothing is sent.";
 
 /**
@@ -46,7 +46,7 @@ export const emailSendInputSchema = z.object({
     .optional()
     .describe(
       "The address to send from: the acting person's mailbox, one they may send as, or the address of a " +
-        "sending service they may use. It decides who sends; nothing is sent from another address. It may be " +
+        "sending service. It decides who sends; nothing is sent from another address. It may be " +
         "left out only when the person has exactly one provider to send with, or when `connectorId` names one: " +
         "it then sends from its account's address. On an agent run the host fills it from the publish card's " +
         "From row.",

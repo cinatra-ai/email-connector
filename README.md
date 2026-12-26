@@ -15,7 +15,6 @@ Install: this connector is a peer dependency resolved by the Cinatra host applic
 - Send an email from a Cinatra agent through whichever provider is connected
 - Send from the provider that owns the sender address: a personal mailbox before a sending service; with no owner nothing is sent and the message names the address
 - Without a sender address, send only when the person has exactly one provider to use, or from the account address of the provider the call names
-- Ask the host, for the acting person, which providers may be used
 - Rewrite every recipient to a single override address in development so tests never reach real inboxes
 - Persist a sent-email record after delivery for audit; failure is logged and never fails the send, and neither does a receipt without a message id, which leaves no record
 - Check who has answered with `email_replies_check`

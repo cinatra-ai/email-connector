@@ -4,8 +4,6 @@
 // imports this package to call `configureEmailSystem`:
 //   - the dev-mode override and the sent-email writer are resolved from the
 //     `@cinatra-ai/host:email-routing` capability the host publishes at boot;
-//   - who may use a provider is the host's answer
-//     (`@cinatra-ai/host:connector-access`), asked on every call;
 //   - the providers are the live `email-send` capability providers, read via
 //     the captured ctx on every call.
 //
@@ -76,11 +74,10 @@ export function register(ctx: RegisterContext): void {
   }
   const listProviders = () => emailProviderEntries(ctx.capabilities.resolveProviders("email-send"));
   const deps: EmailSystemDeps = {
-    readProviders: (person, connectorId) =>
+    readProviders: (userId, connectorId) =>
       readPersonsProviders(
         listProviders().filter(({ connector }) => !connectorId || connector.definition.connectorId === connectorId),
-        person,
-        ctx.capabilities.resolveProviders("@cinatra-ai/host:connector-access")[0]?.impl,
+        userId,
       ),
     applyDevModeOverride: (msg) => routing.applyDevModeOverride<EmailSystemMessage>(msg),
   };

@@ -4,7 +4,6 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // throws outside a Next bundle.
 vi.mock("server-only", () => ({}));
 
-import type { HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
 import type { EmailConnector, EmailSystemMessage } from "../contract";
 import { registerEmailPrimitives } from "../mcp/module";
 import { register } from "../register";
@@ -90,9 +89,7 @@ const service = (address = "news@example.com", setup?: Setup) => provider(SERVIC
 type Handler = (input: unknown) => Promise<unknown>;
 type Host = {
   providers: Provider[];
-  mayUse?: HostConnectorAccessService["mayUseConnector"];
   person?: { userId?: string; organizationId?: string };
-  offersAccessRule?: boolean;
 };
 
 const recorded = vi.fn(async (_input: { msg: EmailSystemMessage; receipt: unknown; routing: Record<string, unknown> }) => undefined);
@@ -100,9 +97,7 @@ const recorded = vi.fn(async (_input: { msg: EmailSystemMessage; receipt: unknow
 /** `email_send` on both registration roads of one host. */
 function emailSend({
   providers,
-  mayUse = async () => ({ allowed: true }),
   person = { userId: "u-1", organizationId: "o-1" },
-  offersAccessRule = true,
 }: Host): Record<"module" | "register(ctx)", Handler> {
   const tools = new Map<string, Handler>();
   const routing = {
@@ -116,9 +111,7 @@ function emailSend({
           ? [{ packageName: "@example/host", impl: routing }]
           : capability === "email-send"
             ? providers
-            : capability === "@cinatra-ai/host:connector-access" && offersAccessRule
-              ? [{ packageName: "@example/host", impl: { mayUseConnector: mayUse } }]
-              : [],
+            : [],
       registerProvider: vi.fn(),
     },
     mcp: { registerTool: (tool: { name: string; handler: Handler }) => void tools.set(tool.name, tool.handler) },
@@ -428,71 +421,33 @@ describe("a call without a sender address", () => {
   });
 });
 
-describe("only providers the person may use take part", () => {
-  const asked: unknown[] = [];
-  const onlyMailbox: HostConnectorAccessService["mayUseConnector"] = async (input) => {
-    asked.push(input);
-    return input.packageName === MAILBOX
-      ? { allowed: true }
-      : { allowed: false, reason: "administrators_only", accessGivenBy: "organization_admin" };
-  };
-  describe("the address of a service that is not open to the person", () => {
-    each(() => [mailbox(), service()], refuses("news@example.com", "you can use sends from news@example.com"), {
-      mayUse: onlyMailbox,
+describe("a call or run that belongs to no person", () => {
+  each(() => [mailbox()], refuses("ada@example.com", "belongs to no person"), { person: {} });
+});
+
+describe("whoever sends today keeps sending", () => {
+  const call = { connectorId: "service" };
+  const namedServiceSends = sends(undefined, SERVICE, call, "news@example.com");
+
+  describe("the named service is the only provider installed", () => {
+    each(() => [service()], namedServiceSends);
+  });
+  describe("the named service sends beside a disconnected mailbox", () => {
+    each(() => [mailbox({ status: "not_connected" }), service()], namedServiceSends);
+  });
+  describe("the named service sends beside a connected mailbox", () => {
+    each(() => [mailbox(), service()], namedServiceSends);
+  });
+  describe("the person has no organization in the request", () => {
+    each(() => [mailbox({ status: "not_connected" }), service()], namedServiceSends, {
+      person: { userId: "u-1" },
     });
   });
-  describe("a call without an address does not count it", () => {
+  describe("the named service is not connected", () => {
     each(
-      () => [mailbox(), service()],
-      async (send) => {
-        asked.length = 0;
-        await sends(undefined, MAILBOX, {}, "ada@example.com")(send);
-        expect(asked).toContainEqual({
-          packageName: SERVICE,
-          orgId: "o-1",
-          subject: { kind: "person", userId: "u-1" },
-        });
-      },
-      { mayUse: onlyMailbox },
+      () => [mailbox({ status: "not_connected" }), service("news@example.com", { status: "not_connected" })],
+      refuses(undefined, "service is not connected. Connect it, then try again.", call),
     );
-  });
-  describe("an access rule that cannot be read", () => {
-    each(() => [mailbox()], refuses("ada@example.com", "the access rule could not be read"), {
-      mayUse: async () => {
-        throw new Error("the access rule could not be read");
-      },
-    });
-  });
-  describe("an access answer that is no clear yes or no stops the call, also beside an owner", () => {
-    for (const answer of [undefined, null, true, "yes", {}, { allowed: undefined }, { allowed: null }, { allowed: "false" }, { allowed: "true" }, { allowed: 1 }, { allowed: 0 }]) {
-      describe(JSON.stringify(answer) ?? "undefined", () => {
-        each(
-          () => [mailbox(), service()],
-          refuses("ada@example.com", "it could not be read whether you may use service"),
-          { mayUse: async ({ packageName }) => (packageName === SERVICE ? answer : { allowed: true }) as never },
-        );
-      });
-    }
-  });
-  describe("a provider the person may not use, named by the call", () => {
-    for (const fromEmail of ["news@example.com", undefined]) {
-      each(
-        () => [mailbox(), service()],
-        refuses(fromEmail, '"service" is not an email provider you can use', { connectorId: "service" }),
-        { mayUse: onlyMailbox },
-      );
-    }
-  });
-  describe("a host without an access rule", () => {
-    each(() => [mailbox()], refuses("ada@example.com", "does not say who may use one"), {
-      offersAccessRule: false,
-    });
-  });
-  describe("a call or run that belongs to no person", () => {
-    each(() => [mailbox()], refuses("ada@example.com", "belongs to no person"), { person: {} });
-  });
-  describe("a call that belongs to no organization", () => {
-    each(() => [mailbox()], refuses("ada@example.com", "belongs to no organization"), { person: { userId: "u-1" } });
   });
 });
 
@@ -680,7 +635,6 @@ describe("each message", () => {
     [{ providers: [at("@example/a"), at("@example/b", down)] }, {}, "No email was sent: a can send, and it is not known whether b can. Name the address to send from."],
     [{ providers: [at("@example/a", { hidesAccount: true })] }, {}, "No email was sent: a does not say which address is its own. Name the address to send from."],
     [{ providers: [at("@example/a", { status: "not_connected" }), at("@example/b")] }, { connectorId: "a" }, "No email was sent: a is not connected. Connect it, then try again."],
-    [{ providers: [at("@example/a")], mayUse: async () => ({}) as never }, call, "No email was sent: it could not be read whether you may use a. Try again. If it stays so, tell an administrator."],
     [{ providers: [at("@example/a")] }, { connectorId: "x" }, 'No email was sent: "x" is not an email provider you can use.'],
     [{ providers: [at("@example/a")] }, { ...call, connectorId: "x" }, 'No email was sent: "x" is not an email provider you can use.'],
     [{ providers: [at("@example/a")] }, { fromEmail: "x@example.com", connectorId: "a" }, "No email was sent: a cannot send from x@example.com."],
@@ -691,8 +645,6 @@ describe("each message", () => {
     [{ providers: [at("@example/a", { status: "not_connected" }), at("@example/b", { status: "not_connected" })] }, call, "No email was sent: ada@example.com belongs to a and b, which are not connected. Connect one of them, then try again."],
     [{ providers: [] }, call, "No email was sent: no mailbox or sending service you can use sends from ada@example.com. Connect the mailbox of that address, or refresh its sending addresses."],
     [{ providers: [], person: {} }, call, "No email was sent: the call or run belongs to no person, so there is no mailbox to send from. Start it as a signed-in person."],
-    [{ providers: [], person: { userId: "u-1" } }, call, "No email provider can be used: the call or run belongs to no organization."],
-    [{ providers: [], offersAccessRule: false }, call, "No email provider can be used: this Cinatra does not say who may use one. An administrator must update Cinatra."],
   ];
   for (const [host, asked, message] of MESSAGES) {
     it(message, async () => {

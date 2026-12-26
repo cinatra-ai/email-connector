@@ -1,12 +1,12 @@
-// The email providers a person can use and the addresses each one owns: the one
-// answer the choice of the provider that sends works with (cinatra#7121).
+// Each provider's connection and sender addresses for the acting person
+// determine which provider sends (cinatra#7121).
 //
 // A provider registers behind the host's `email-send` capability. It owns the
 // address of its account (`getStatus`). It owns the addresses it lists
 // (`listFromAddresses`) only when it sends from the address a mail names
 // (`supportsCustomFrom: true`); any other provider sends from its own address
 // whatever the mail says. It owns them only while it is connected for the
-// person. The host says whether the person may use it at all.
+// person.
 //
 // Every value a provider answers with is checked here, one by one, and nowhere
 // else. What is known stays known: a value that is missing its form counts as
@@ -16,18 +16,14 @@
 // plays no part anywhere here.
 
 import { z } from "zod";
-import type { HostConnectorAccessService } from "@cinatra-ai/sdk-extensions";
 import type { EmailConnector } from "./contract";
 
 /** A live provider with the package it registered under. Two providers may
  *  share a connector id; the package tells them apart. */
 export type EmailProviderEntry = { packageName: string; connector: EmailConnector };
 
-/** The person a call or a run belongs to, from the trusted request context. */
-export type EmailPerson = { userId: string; orgId?: string };
-
 /**
- * A provider the person may use, as it was read for that person. `addresses`
+ * A provider as read for the acting person. `addresses`
  * holds each address known to be its own, by its lower-case form and in the
  * provider's own spelling.
  */
@@ -143,39 +139,10 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
   return { ...entry, state, ...(accountEmail ? { accountEmail } : {}), addresses, addressesComplete };
 }
 
-/**
- * The providers `person` may use, each read for that person. A provider the
- * person may not use is left out and is not asked for anything. Without the
- * host's access rule, or when its answer is no clear yes or no, the whole read
- * fails: nobody is known to be allowed then.
- */
-export async function readPersonsProviders(
+/** Read each provider's connection and addresses for the acting person. */
+export function readPersonsProviders(
   entries: readonly EmailProviderEntry[],
-  { userId, orgId }: EmailPerson,
-  access: HostConnectorAccessService | undefined,
+  userId: string,
 ): Promise<PersonsEmailProvider[]> {
-  if (!access) {
-    throw new Error(
-      "No email provider can be used: this Cinatra does not say who may use one. An administrator must update Cinatra.",
-    );
-  }
-  if (!orgId) throw new Error("No email provider can be used: the call or run belongs to no organization.");
-  const read = await Promise.all(
-    entries.map(async (entry) => {
-      const answer: unknown = await access.mayUseConnector({
-        packageName: entry.packageName,
-        orgId,
-        subject: { kind: "person", userId },
-      });
-      const allowed = isObject(answer) ? answer.allowed : undefined;
-      if (typeof allowed !== "boolean") {
-        throw new Error(
-          `No email was sent: it could not be read whether you may use ${entry.connector.definition.name}. ` +
-            "Try again. If it stays so, tell an administrator.",
-        );
-      }
-      return allowed ? [await readProvider(entry, userId)] : [];
-    }),
-  );
-  return read.flat();
+  return Promise.all(entries.map((entry) => readProvider(entry, userId)));
 }
