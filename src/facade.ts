@@ -242,7 +242,9 @@ export async function sendEmailThroughSystem(
   const deps = getDeps();
   let connector: EmailConnector;
   if (userId && msg.fromEmail?.trim()) {
-    connector = await chooseSender(emailConnectorRegistry.listAll(), msg.fromEmail, userId, nonEmpty(opts?.connectorId));
+    const sender = await chooseSender(emailConnectorRegistry.listAll(), msg.fromEmail, userId, nonEmpty(opts?.connectorId));
+    connector = sender.connector;
+    msg = { ...msg, fromEmail: sender.fromEmail };
   } else {
     const id = (await deps.resolveConnectorId({
       explicitConnectorId: opts?.connectorId,

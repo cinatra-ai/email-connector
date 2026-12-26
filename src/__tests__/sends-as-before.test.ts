@@ -46,7 +46,12 @@ function provider(id: string, account: string, state: State, mailbox: boolean) {
         if (mailbox && off) throw new Error("No sender account is connected.");
         if (!mailbox && state === "no key") throw new Error(id + " is not configured (no API key)");
         // Main passes a literal blank through. It names no sender.
-        const from = message.fromEmail?.trim() ? message.fromEmail : undefined;
+        let from = message.fromEmail?.trim() ? message.fromEmail : undefined;
+        if (mailbox && from) {
+          const open = from.indexOf("<");
+          const close = from.indexOf(">", open + 1);
+          from = (open >= 0 && close >= 0 ? from.slice(open + 1, close) : from).trim();
+        }
         deliveries.push([id, from, options.userId]);
         senders.push(mailbox && from ? from : account);
         return { providerId: id, providerMessageId: "m-1", sentAt: "2026-01-01T00:00:00Z" };
@@ -171,7 +176,8 @@ describe("sends on main and here", () => {
     ["mailbox address named, mailbox registered first", [mailbox(), service()], { fromEmail: own }, ["box", own, person]],
     ["address and sender identity both name the mailbox", [mailbox(), service()], { fromEmail: own, senderIdentityId: "box-id" }, ["box", own, person]],
     ["list cannot be read but the account's own address is named", [mailbox("list fails")], { fromEmail: own }, ["box", own, person]],
-    ["display name and capital letters", [mailbox()], { fromEmail: display }, ["box", display, person]],
+    ["display name and capital letters", [mailbox()], { fromEmail: display }, ["box", "ADA@EXAMPLE.COM", person]],
+    ["unquoted comma", [mailbox()], { fromEmail: "Lovelace, Ada <ada@example.com>" }, ["box", own, person]],
     ["mailbox address named with an ASCII domain", [mailbox("connected", ascii), service()], { fromEmail: ascii }, ["box", ascii, person]],
     ["mailbox address named with a Unicode domain", [mailbox("connected", unicode), service()], { fromEmail: unicode }, ["box", unicode, person]],
   ]);
@@ -213,7 +219,11 @@ describe("sends on main, refused here", () => {
     `No email was sent: it is not known whether box can send from ${address}. box could not be read. Check that it is connected, then try again.`;
   const nobody = (address: string) =>
     `No email was sent: no mailbox or sending service you can use sends from ${address}. Connect the mailbox of that address, or refresh its sending addresses.`;
-  const rows: [name: string, providers: Provider[], main: Delivery, refusal: string][] = [
+  const trailing = "Ada <ada@example.com> extra";
+  const two = "Ada <ada@example.com>, News <news@example.com>";
+  const rows: [name: string, providers: Provider[], main: Delivery, refusal: string, input?: string][] = [
+    ["text after the bracket", [mailbox()], ["box", own, person], nobody(trailing), trailing],
+    ["two mailboxes in one text", [mailbox()], ["box", own, person], nobody(two), two],
     ["mailbox state cannot be read", [mailbox("unreadable")], ["box", own, person], unknown(own)],
     ["not connected but send works", [mailbox("send only")], ["box", own, person],
       "No email was sent: ada@example.com belongs to box, which is not connected. Connect it, then try again."],
@@ -224,11 +234,11 @@ describe("sends on main, refused here", () => {
     ["two mailboxes with the same address", [mailbox(), provider("other", own, "connected", true)], ["box", own, person],
       "No email was sent: box and other each send from ada@example.com. Name one of them."],
   ];
-  for (const [name, providers, main, refusal] of rows) {
+  for (const [name, providers, main, refusal, fromEmail = main[1]] of rows) {
     for (const road of ["register", "module"] as const) {
       it(road + " " + name, async () => {
         const send = handlers(providers)[road];
-        await expect(send({ ...mail, fromEmail: main[1] })).rejects.toThrow(new Error(refusal));
+        await expect(send({ ...mail, fromEmail })).rejects.toThrow(new Error(refusal));
         expect(deliveries).toEqual([]);
         expect(saveSentEmailObject).not.toHaveBeenCalled();
       });

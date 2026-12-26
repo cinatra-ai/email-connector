@@ -1,10 +1,37 @@
 import type { EmailConnector } from "./contract";
 
-function plainAddress(value: string): string {
-  const open = value.indexOf("<");
-  const close = value.indexOf(">", open + 1);
-  const address = open >= 0 && close >= 0 ? value.slice(open + 1, close) : value;
-  return address.trim().toLowerCase();
+export function readAddress(value: string): string | undefined {
+  let open = -1;
+  let close = -1;
+  let quoted = false;
+  let quotedBracket = false;
+  let separator = false;
+  let at = false;
+
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i];
+    if (close >= 0) {
+      if (ch.trim()) return undefined;
+    } else if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+      if (value[i] === "<" || value[i] === ">") quotedBracket = true;
+    } else if (ch === '"') {
+      quoted = true;
+    } else if (ch === "<") {
+      if (open >= 0) return undefined;
+      open = i;
+      quotedBracket = false; // Brackets in the display name are harmless.
+    } else if (ch === ">") {
+      if (open < 0) return undefined;
+      close = i;
+    } else if (open < 0) {
+      if (ch === "," || ch === ";") separator = true;
+      if (ch === "@") at = true;
+    }
+  }
+  if (quoted || quotedBracket || (open >= 0 && close < 0) || (separator && at)) return undefined;
+  return (open < 0 ? value : value.slice(open + 1, close)).trim() || undefined;
 }
 
 type Ownership = "owns" | "off" | "no" | "unknown";
@@ -15,16 +42,16 @@ async function readOwnership(connector: EmailConnector, wanted: string, userId: 
     if (!["connected", "incomplete", "not_connected"].includes(status)) return "unknown";
     if (accountEmail != null && typeof accountEmail !== "string") return "unknown";
     const match = status === "connected" ? "owns" : "off";
-    if (accountEmail && plainAddress(accountEmail) === wanted) return match;
+    if (accountEmail && readAddress(accountEmail)?.toLowerCase() === wanted) return match;
 
     if (connector.definition.supportsCustomFrom !== true || connector.listFromAddresses === undefined) return "no";
     const rows = await connector.listFromAddresses({ userId });
     if (!Array.isArray(rows)) return "unknown";
-    // A match counts only if the whole list can be read.
+    // A match counts only if every row supplies a string.
     let found = false;
     for (const { email } of rows) {
       if (typeof email !== "string") return "unknown";
-      if (plainAddress(email) === wanted) found = true;
+      if (readAddress(email)?.toLowerCase() === wanted) found = true;
     }
     return found ? match : "no";
   } catch {
@@ -42,12 +69,13 @@ export async function chooseSender(
   address: string,
   userId: string,
   connectorId?: string,
-): Promise<EmailConnector> {
+): Promise<{ connector: EmailConnector; fromEmail: string }> {
   address = address.trim();
-  const wanted = plainAddress(address);
+  const fromEmail = readAddress(address);
   const nobody = `No email was sent: no mailbox or sending service you can use sends from ${address}. ` +
     "Connect the mailbox of that address, or refresh its sending addresses.";
-  if (!wanted) throw new Error(nobody);
+  if (!fromEmail) throw new Error(nobody);
+  const wanted = fromEmail.toLowerCase();
 
   const candidates = connectorId ? connectors.filter((c) => c.definition.connectorId === connectorId) : connectors;
   if (connectorId && !candidates.length) {
@@ -61,7 +89,7 @@ export async function chooseSender(
   const owners = withAnswer("owns");
   const mailboxes = owners.filter((c) => c.definition.connectionScope === "user");
   const preferred = mailboxes.length ? mailboxes : owners;
-  if (preferred.length === 1) return preferred[0];
+  if (preferred.length === 1) return { connector: preferred[0], fromEmail };
   if (preferred.length > 1) {
     throw new Error(`No email was sent: ${namesOf(preferred)} each send from ${address}. Name one of them.`);
   }
