@@ -1,21 +1,7 @@
-// Each provider's connection and sender addresses for the acting person
-// determine which provider sends (cinatra#7121).
-//
-// A provider registers behind the host's `email-send` capability. It owns the
-// address of its account (`getStatus`). It owns the addresses it lists
-// (`listFromAddresses`) only when it sends from the address a mail names
-// (`supportsCustomFrom: true`); any other provider sends from its own address
-// whatever the mail says. It owns them only while it is connected for the
-// person.
-//
-// Every value a provider answers with is checked here, one by one, and nowhere
-// else. What is known stays known: a value that is missing its form counts as
-// "could not be read" and takes nothing away from the others.
-//
-// No host import. The order in which providers registered
-// plays no part anywhere here.
+// Read live email-send registrations in host order. Only a named address
+// needs ownership checks. A connected provider owns its account address
+// and, if it supports custom senders, the addresses it lists.
 
-import { z } from "zod";
 import type { EmailConnector } from "./contract";
 
 /** A live provider with the package it registered under. Two providers may
@@ -30,8 +16,6 @@ export type EmailProviderEntry = { packageName: string; connector: EmailConnecto
 export type PersonsEmailProvider = EmailProviderEntry & {
   /** `unknown` when the provider's state could not be read; its other values are then not used. */
   state: "connected" | "not_connected" | "unknown";
-  /** The account's own address, when the provider states it. */
-  accountEmail?: string;
   addresses: ReadonlyMap<string, string>;
   /** False when something could not be read, so it may own further addresses. */
   addressesComplete: boolean;
@@ -63,11 +47,9 @@ export function isPersonalMailbox({ connector }: EmailProviderEntry): boolean {
   return connector.definition.connectionScope === "user";
 }
 
-/** One plain address, by zod's own check. A quoted local part is refused: it may
- *  hold what structures a mail header. */
-const plainAddress = z
-  .email({ pattern: z.regexes.rfc5322Email })
-  .refine((address) => !address.includes('"'));
+// One unquoted local part and at least two domain labels, including IDNs.
+const local = /^[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+$/u;
+const label = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?$/u;
 
 export const addressKey = (address: string): string => address.trim().toLowerCase();
 
@@ -80,8 +62,18 @@ function warnUnread(entry: EmailProviderEntry, what: string, err: unknown): void
 
 /** The address a provider answered with, or an Error when it is not one plain address. */
 function addressOf(value: unknown): string {
-  const address = typeof value === "string" ? value.trim() : "";
-  if (!plainAddress.safeParse(address).success) throw new Error("the answer holds something that is not an email address");
+  const raw = typeof value === "string" ? value : "";
+  const address = raw.trim();
+  const [user, domain, extra] = address.split("@");
+  if (
+    /[\r\n]/.test(raw) ||
+    extra !== undefined ||
+    !domain?.includes(".") ||
+    !user.split(".").every((part) => local.test(part)) ||
+    !domain.split(".").every((part) => label.test(part))
+  ) {
+    throw new Error("the answer holds something that is not an email address");
+  }
   return address;
 }
 
@@ -117,13 +109,11 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
   });
   if (!state) return { ...entry, state: "unknown", addresses, addressesComplete };
 
-  let accountEmail: string | undefined;
   await attempt("the account address", () => {
     const stated = (status as { accountEmail?: unknown }).accountEmail;
     // An account without an address says so by leaving it out or blank.
     if (stated === undefined || stated === null || (typeof stated === "string" && !stated.trim())) return;
-    accountEmail = addressOf(stated);
-    add(accountEmail);
+    add(addressOf(stated));
   });
 
   if (connector.definition.supportsCustomFrom === true && connector.listFromAddresses) {
@@ -136,7 +126,7 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
     });
   }
 
-  return { ...entry, state, ...(accountEmail ? { accountEmail } : {}), addresses, addressesComplete };
+  return { ...entry, state, addresses, addressesComplete };
 }
 
 /** Read each provider's connection and addresses for the acting person. */

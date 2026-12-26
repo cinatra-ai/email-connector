@@ -28,7 +28,7 @@ function recordingServer(captured: Captured[]) {
 describe("email_send static handler — trusted actor resolution", () => {
   beforeEach(() => sendSpy.mockClear());
 
-  const baseInput = { to: ["x@y.com"], subject: "s", textBody: "b" };
+  const baseInput = { to: ["x@example.com"], subject: "s", textBody: "b" };
 
   it("passes the host-resolved userId/orgId to sendEmailThroughSystem (NOT from extra)", async () => {
     const captured: Captured[] = [];
@@ -72,7 +72,7 @@ describe("email_send static handler — trusted actor resolution", () => {
     expect(sendSpy.mock.calls).toHaveLength(1);
     expect(sendSpy.mock.calls[0]).toStrictEqual([
       {
-        to: ["x@y.com"],
+        to: ["x@example.com"],
         subject: "s",
         textBody: "b",
         cc: undefined,
@@ -81,7 +81,7 @@ describe("email_send static handler — trusted actor resolution", () => {
         fromName: undefined,
         fromEmail: undefined,
       },
-      { userId: "u-1", orgId: "o-1", addressRequired: false },
+      { userId: "u-1", orgId: "o-1" },
     ]);
   });
 });

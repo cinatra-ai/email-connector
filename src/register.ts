@@ -1,21 +1,5 @@
-// The email-connector's `register(ctx)` server entry.
-//
-// Transport-registration cutover: this facade CONFIGURES ITSELF at activation — the host no longer
-// imports this package to call `configureEmailSystem`:
-//   - the dev-mode override and the sent-email writer are resolved from the
-//     `@cinatra-ai/host:email-routing` capability the host publishes at boot;
-//   - the providers are the live `email-send` capability providers, read via
-//     the captured ctx on every call.
-//
-// It also registers the `email_send` MCP primitive through the host `ctx`
-// ports: `ctx.mcp.registerTool` registers the tool, `ctx.authSession` resolves
-// the trusted actor, and delivery flows through the provider-neutral facade.
-// Beside it, the read tool `email_sender_addresses_list` (cinatra#6461) gives a
-// step of an agent's own flow the addresses the person may send from, and
-// `email_replies_check` (cinatra#6836) tells it who has answered since a time.
-//
-// SDK imports here are TYPE-ONLY (host-peer value-import gate): the host
-// routing impls arrive as DATA through `ctx.capabilities`.
+// Register the email tools and wire the host's identity lookup, development
+// override and sent-mail writer. Read live email-send providers on each call.
 
 import "server-only";
 import type {
@@ -25,7 +9,7 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailSystemMessage } from "./contract";
-import { emailProviderEntries, readPersonsProviders } from "./providers";
+import { emailProviderEntries } from "./providers";
 import { EMAIL_SEND_OUTWARD, EMAIL_SEND_TOOL_DESCRIPTION, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 import {
   EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
@@ -74,11 +58,8 @@ export function register(ctx: RegisterContext): void {
   }
   const listProviders = () => emailProviderEntries(ctx.capabilities.resolveProviders("email-send"));
   const deps: EmailSystemDeps = {
-    readProviders: (userId, connectorId) =>
-      readPersonsProviders(
-        listProviders().filter(({ connector }) => !connectorId || connector.definition.connectorId === connectorId),
-        userId,
-      ),
+    listProviders,
+    resolveConnectorId: (opts) => routing.resolveConnectorId(opts),
     applyDevModeOverride: (msg) => routing.applyDevModeOverride<EmailSystemMessage>(msg),
   };
   // The routing service's writer takes the msg/receipt as `unknown` (the host

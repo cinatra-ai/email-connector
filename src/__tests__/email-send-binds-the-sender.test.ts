@@ -92,7 +92,7 @@ function staticHandler(): Handler {
 
 function ctxHandler(): Handler {
   let handler: Handler | null = null;
-  const routing = { applyDevModeOverride: (m: EmailSystemMessage) => m };
+  const routing = { resolveConnectorId: async () => null, applyDevModeOverride: (m: EmailSystemMessage) => m };
   register({
     capabilities: {
       resolveProviders: (key: string) => ({

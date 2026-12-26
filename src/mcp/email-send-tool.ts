@@ -6,9 +6,8 @@
 import { z } from "zod";
 
 export const EMAIL_SEND_TOOL_DESCRIPTION =
-  "Send a single email. The sender address decides which provider sends it: the acting " +
-  "person's own mailbox, or a connected sending service. When nobody owns the " +
-  "address, nothing is sent.";
+  "Send one email. A sender address selects its owner, preferring a mailbox over a sending service. " +
+  "Without an address, use the named provider, a sender identity or registration order.";
 
 /**
  * The tool's input. The recipient, subject and body are OPTIONAL in the
@@ -45,16 +44,11 @@ export const emailSendInputSchema = z.object({
     .string()
     .optional()
     .describe(
-      "The address to send from: the acting person's mailbox, one they may send as, or the address of a " +
-        "sending service. It decides who sends; nothing is sent from another address. It may be " +
-        "left out only when the person has exactly one provider to send with, or when `connectorId` names one: " +
-        "it then sends from its account's address. On an agent run the host fills it from the publish card's " +
-        "From row.",
+      "Send from this address. The host fills it from the approved card on agent runs. " +
+        "Leave it blank on a direct call to use the provider's own sender.",
     ),
-  connectorId: z
-    .string()
-    .optional()
-    .describe("Optional. The provider that has to send; no other one is asked. It must own the sender address, or nothing is sent."),
+  connectorId: z.string().optional().describe("Use this provider. It must own any sender address you give."),
+  senderIdentityId: z.string().optional().describe("Use this sender identity when no address or provider is given."),
 });
 
 export type EmailSendInput = z.infer<typeof emailSendInputSchema>;
@@ -98,21 +92,15 @@ export const EMAIL_SEND_OUTWARD = {
 
 const filled = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
-/**
- * The facade's options for a call. Only a direct call may leave the sender
- * address out. A call that names a run's item, or names a blank address, needs
- * one: an approved mail is sent from its approved address or not at all.
- */
 export function emailSendRouting(
   input: EmailSendInput,
   actor: { userId?: string; orgId?: string },
-): { connectorId?: string; userId?: string; orgId?: string; addressRequired: boolean } {
-  const { artifactId, representationRevisionId, fromEmail } = input;
+) {
   return {
     ...(input.connectorId ? { connectorId: input.connectorId } : {}),
     userId: actor.userId,
     orgId: actor.orgId,
-    addressRequired: [artifactId, representationRevisionId, fromEmail].some((value) => value !== undefined),
+    ...(input.senderIdentityId ? { senderIdentityId: input.senderIdentityId } : {}),
   };
 }
 

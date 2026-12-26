@@ -32,24 +32,13 @@ function fakeConnector(): EmailConnector {
   };
 }
 
-const ADDRESS = "me@example.com";
-const readProviders: EmailSystemDeps["readProviders"] = async () => [
-  {
-    packageName: "@example/fakemail",
-    connector: fakeConnector(),
-    state: "connected",
-    accountEmail: ADDRESS,
-    addresses: new Map([[ADDRESS, ADDRESS]]),
-    addressesComplete: true,
-  },
-];
-
 // Capture what the host writer receives.
 const saveCalls: Array<Record<string, unknown>> = [];
 
 function baseDeps(): EmailSystemDeps {
   return {
-    readProviders,
+    listProviders: () => [{ packageName: "@example/fakemail", connector: fakeConnector() }],
+    resolveConnectorId: async () => null,
     applyDevModeOverride: (msg) => msg,
     saveSentEmailObject: async (input) => {
       saveCalls.push(input as unknown as Record<string, unknown>);
@@ -122,7 +111,8 @@ describe("sendEmailThroughSystem — correlation forwarding (cinatra#1456)", () 
 
   it("still returns the receipt when no writer is wired (older host)", async () => {
     configureEmailSystem({
-      readProviders,
+      listProviders: () => [{ packageName: "@example/fakemail", connector: fakeConnector() }],
+      resolveConnectorId: async () => null,
       applyDevModeOverride: (msg) => msg,
       // saveSentEmailObject absent.
     });

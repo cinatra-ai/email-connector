@@ -1,22 +1,11 @@
-// Which provider sends a mail, and from which address (cinatra#7121): the owner
-// of the sender address. Nothing is sent when there is no single owner, and the
-// error says why in words a person can act on.
+// A named address decides who sends. Otherwise use the selected provider
+// or try providers in registration order.
 
-import { addressKey, isPersonalMailbox, type PersonsEmailProvider } from "./providers";
+import { addressKey, isPersonalMailbox, readPersonsProviders, type EmailProviderEntry, type PersonsEmailProvider } from "./providers";
 
-export type SenderRequest = {
-  /** The address the mail is to be sent from. */
+type ChosenSender = {
+  provider: EmailProviderEntry;
   fromEmail?: string;
-  /** The provider the call names, by its connector id. */
-  connectorId?: string;
-  /** The call has to name its sender address (every mail of an agent run). */
-  addressRequired?: boolean;
-};
-
-export type ChosenSender = {
-  provider: PersonsEmailProvider;
-  fromEmail: string;
-  /** Names of other providers that could not be read and may own the address too. */
   notRead: string[];
 };
 
@@ -40,57 +29,39 @@ function unreadable(providers: readonly PersonsEmailProvider[]): string {
   return `${namesOf(providers)} could not be read. Check that ${they} connected, then try again.`;
 }
 
-/** The provider and address for a call that names no address: the one provider
- *  among `providers`, which holds only the named one when the call names it. */
-function chooseWithoutAddress(
-  providers: readonly PersonsEmailProvider[],
-  { connectorId, addressRequired }: SenderRequest,
-): ChosenSender {
-  if (addressRequired) throw new Error(`${NOTHING_SENT} the call does not name the address to send from.`);
-
-  const usable = providers.filter(({ state }) => state === "connected");
-  // A provider that could not be read may be a second one, so it counts.
-  const unread = providers.filter(({ state }) => state === "unknown");
-  if (usable.length === 0) {
-    const reason = connectorId
-      ? `${namesOf(providers)} is not connected. Connect it, then try again.`
-      : "you have no connected mailbox and no sending service you can use.";
-    throw new Error(`${NOTHING_SENT} ${unread.length > 0 ? unreadable(unread) : reason}`);
-  }
-  if (usable.length + unread.length > 1) {
-    const doubt = unread.length > 0 ? `, and it is not known whether ${namesOf(unread)} can` : "";
-    throw new Error(`${NOTHING_SENT} ${namesOf(usable)} can send${doubt}. Name the address to send from.`);
-  }
-  const [provider] = usable;
-  // Another address it lists is not its own, also when it lists only one.
-  const { accountEmail: fromEmail } = provider;
-  if (!fromEmail) {
-    throw new Error(`${NOTHING_SENT} ${nameOf(provider)} does not say which address is its own. Name the address to send from.`);
-  }
-  return { provider, fromEmail, notRead: [] };
-}
-
-/**
- * The provider that sends and the address it sends from.
- *
- * A personal mailbox comes before a sending service that owns the same address,
- * because only the mailbox receives the answers. A known owner sends also when
- * another provider could not be read: the mail leaves from its right address, and
- * one provider that is down does not stop the others. A setting that names a provider
- * for this category will decide before that order: this function is its place.
- */
-export function chooseSender(providers: readonly PersonsEmailProvider[], request: SenderRequest): ChosenSender {
-  const { connectorId } = request;
-  const candidates = connectorId
-    ? providers.filter(({ connector }) => connector.definition.connectorId === connectorId)
-    : providers;
-  if (connectorId && candidates.length === 0) {
+export async function chooseSender(
+  entries: readonly EmailProviderEntry[],
+  userId: string,
+  connectorId?: string,
+  address?: string,
+): Promise<ChosenSender> {
+  const matches = (entry: EmailProviderEntry) => entry.connector.definition.connectorId === connectorId;
+  const named = connectorId ? entries.find(matches) : undefined;
+  if (connectorId && !named) {
     throw new Error(`${NOTHING_SENT} "${connectorId}" is not an email provider you can use.`);
   }
 
-  const address = request.fromEmail?.trim();
-  if (!address) return chooseWithoutAddress(candidates, request);
+  if (!address) {
+    if (named) return { provider: named, notRead: [] };
+    if (!entries.length) {
+      throw new Error(`${NOTHING_SENT} you have no connected mailbox and no sending service you can use.`);
+    }
+    for (const provider of entries) {
+      // A switched-off service can still send with its stored key.
+      if (!isPersonalMailbox(provider)) return { provider, notRead: [] };
+      try {
+        if ((await provider.connector.getStatus({ userId })).status === "not_connected") continue;
+      } catch {
+        // An unreadable state does not mean the mailbox cannot send.
+      }
+      return { provider, notRead: [] };
+    }
+    // All mailboxes are disconnected. Let the first report its error.
+    return { provider: entries[0], notRead: [] };
+  }
 
+  // A mailbox receives replies, so prefer it over a service with the same address.
+  const candidates = await readPersonsProviders(named ? entries.filter(matches) : entries, userId);
   const key = addressKey(address);
   const holds = (provider: PersonsEmailProvider) => provider.addresses.has(key);
   const mayHold = (provider: PersonsEmailProvider) =>
