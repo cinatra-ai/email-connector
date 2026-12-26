@@ -204,11 +204,11 @@ export async function sendEmailThroughSystem(
   const original = await provider.connector.send(outgoing, { userId });
   const receipt = readReceipt(original, definition.connectorId);
 
-  // Keep the original receipt for the host's default sender path. For a
-  // named address, only write a record with a usable message id.
+  // The host keys every record by message id. Without a named sender,
+  // pass the original receipt through when that id is usable.
   const { saveSentEmailObject } = deps;
   const { providerMessageId } = receipt;
-  if (saveSentEmailObject && address && !providerMessageId) {
+  if (saveSentEmailObject && !providerMessageId) {
     console.warn(`[email-connector] no record of a sent email: ${definition.name} named no message id (send succeeded)`);
   } else if (saveSentEmailObject) {
     void Promise.resolve().then(() => saveSentEmailObject({

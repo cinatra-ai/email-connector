@@ -179,6 +179,29 @@ describe("the owner of the sender address sends", () => {
   describe("another address of the mailbox, in other letters", () => {
     each(both, sends(" Sales@Example.com ", MAILBOX, {}, "sales@example.com"));
   });
+  const unicode = "ada@bücher.example";
+  const ascii = "ada@xn--bcher-kva.example";
+  describe("a domain that cannot be converted still matches by case", () => {
+    const stated = "Ada@xn--a.example";
+    each(() => [provider(MAILBOX, "user", stated)], sends("ada@XN--A.example", MAILBOX, {}, stated));
+  });
+  for (const [stated, requested] of [[unicode, ascii], [ascii, unicode]]) {
+    for (const source of ["account", "list"]) {
+      const box = () => source === "account" ? provider(MAILBOX, "user", stated) : mailbox({ aliases: [stated] });
+      describe(`${source} states ${stated}, caller names ${requested}`, () => {
+        each(() => [box()], sends(requested, MAILBOX, {}, stated));
+      });
+      describe(`${source} states ${stated}, service and caller name ${requested}`, () => {
+        each(() => [box(), service(requested)], sends(requested, MAILBOX, {}, stated));
+      });
+      describe(`${source} states ${stated}, another mailbox states ${requested}`, () => {
+        each(
+          () => [box(), provider(OTHER_MAILBOX, "user", requested)],
+          refuses(requested, `mailbox and other-mailbox each send from ${requested}`),
+        );
+      });
+    }
+  }
   describe("the address of the sending service, as an agent run names it", () => {
     each(both, sends("news@example.com", SERVICE, RUN_ITEM));
   });
@@ -466,17 +489,23 @@ describe("each value a provider answers with", () => {
     }
   });
 
-  it("a list that is no function cannot be read, and a missing one is none", async () => {
-    for (const [value, reason] of [["x", "asked could not be read"], [5, "asked could not be read"], [null, "sends from"], [undefined, "sends from"]] as const) {
+  for (const value of ["x", 5, {}, false, 0, "", null, undefined]) {
+    const withList = () => {
       const asked = provider("@example/asked", "user", OWN);
       Object.assign(asked.impl, { listFromAddresses: value });
-      const { module: send } = emailSend({ providers: [asked] });
-      await refuses(ALIAS, reason)(send);
-      await sends(OWN, "@example/asked")(send);
-      sent.mockClear();
-      recorded.mockClear();
-    }
-  });
+      return asked;
+    };
+    describe(`listFromAddresses is ${show(value)}`, () => {
+      each(() => [withList()], async (send) => {
+        await refuses(ALIAS, value === undefined ? "sends from" : "asked could not be read")(send);
+        await sends(OWN, "@example/asked")(send);
+      });
+      each(
+        () => [service(ALIAS), withList()],
+        sends(ALIAS, SERVICE, {}, ALIAS, value === undefined ? undefined : ["asked"]),
+      );
+    });
+  }
 
   it("an id in other letters is another id, and a blank one names nobody", async () => {
     const { module: send } = emailSend({ providers: [provider("@example/asked", "user", OWN)] });
@@ -490,6 +519,7 @@ describe("each value a provider answers with", () => {
     const CASES: [receipt: unknown, says: Record<string, unknown>][] = [
       [{ ...at, ...good }, { ...at, ...good }],
       [{ ...at, providerThreadId: "t-1" }, { ...at, providerThreadId: "t-1" }],
+      [{ ...at, providerMessageId: "  " }, at],
       [{ ...at, ...good, providerMessageId: 5, providerThreadId: null, internetMessageId: " " }, at],
       ...[undefined, null, {}, [], "x", 5, { providerId: null, sentAt: 5 }].map(
         (receipt): [unknown, Record<string, unknown>] => [receipt, { providerId: "asked", sentAt: expect.stringMatching(/^2.*Z$/) }],
@@ -499,18 +529,26 @@ describe("each value a provider answers with", () => {
       for (const record of [async () => undefined, () => { throw new Error("no record"); }]) {
         const roads = emailSend({ providers: [provider("@example/asked", "user", OWN, { answers: { receipt: () => receipt } })] });
         for (const road of ["module", "register(ctx)"] as const) {
-          recorded.mockReset().mockImplementation(record as never);
-          sent.mockClear();
-          const answer = (await roads[road]({ ...MAIL, fromEmail: OWN })) as Record<string, unknown>;
-          expect(sent).toHaveBeenCalledTimes(1);
-          const result = road === "module" ? answer.structuredContent : answer;
-          expect(result).toEqual({ sent: true, ...says });
-          if (road === "module") {
-            expect(answer.content).toEqual([{ type: "text", text: expect.any(String) }]);
-            expect(JSON.parse((answer.content as { text: string }[])[0].text)).toEqual(result);
+          for (const fromEmail of [OWN, undefined]) {
+            recorded.mockReset().mockImplementation(record as never);
+            sent.mockClear();
+            vi.mocked(console.warn).mockClear();
+            const answer = (await roads[road](fromEmail ? { ...MAIL, fromEmail } : MAIL)) as Record<string, unknown>;
+            expect(sent).toHaveBeenCalledTimes(1);
+            const result = road === "module" ? answer.structuredContent : answer;
+            expect(result).toEqual({ sent: true, ...says });
+            if (road === "module") {
+              expect(answer.content).toEqual([{ type: "text", text: expect.any(String) }]);
+              expect(JSON.parse((answer.content as { text: string }[])[0].text)).toEqual(result);
+            }
+            // The host keys a record by the message id: without one it would be another mail's.
+            expect(recorded.mock.calls.map(([{ receipt: kept }]) => kept)).toEqual(says.providerMessageId ? [says] : []);
+            if (!says.providerMessageId) {
+              expect(console.warn).toHaveBeenCalledWith(
+                "[email-connector] no record of a sent email: asked named no message id (send succeeded)",
+              );
+            }
           }
-          // The host keys a record by the message id: without one it would be another mail's.
-          expect(recorded.mock.calls.map(([{ receipt: kept }]) => kept)).toEqual(says.providerMessageId ? [says] : []);
         }
       }
     }
@@ -593,11 +631,12 @@ describe("what routing reads", () => {
 });
 
 describe("the record of a sent mail", () => {
-  it("passes the original receipt to the host when no address is given", async () => {
+  describe("passes the original receipt to the host when no address is given", () => {
     const receipt = { providerId: "mailbox", providerMessageId: "m-1", extra: "kept" };
-    const box = mailbox({ answers: { receipt: () => receipt } });
-    await emailSend({ providers: [box] }).module(MAIL);
-    expect(recorded.mock.calls[0][0].receipt).toBe(receipt);
+    each(() => [mailbox({ answers: { receipt: () => receipt } })], async (send) => {
+      await send(MAIL);
+      expect(recorded.mock.calls[0][0].receipt).toBe(receipt);
+    });
   });
 
   describe("keeps the identity and provider package without inventing an address", () => {

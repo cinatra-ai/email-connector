@@ -107,9 +107,18 @@ function sends(rows: Row[]) {
   for (const [name, providers, call, leaves, host] of rows) {
     for (const road of ["register", "module"] as const) {
       it(road + " " + name, async () => {
-        await handlers(providers, host)[road]({ ...mail, ...call });
+        const answer = await handlers(providers, host)[road]({ ...mail, ...call });
         expect(deliveries).toEqual([leaves]);
         const [id, fromEmail] = leaves;
+        const receipt = { providerId: id, providerMessageId: "m-1", sentAt: "2026-01-01T00:00:00Z" };
+        if (road === "module") {
+          const { structuredContent, content } = answer as { structuredContent: unknown; content: { text: string }[] };
+          expect(structuredContent).toMatchObject(receipt);
+          expect(content).toEqual([{ type: "text", text: expect.any(String) }]);
+          expect(JSON.parse(content[0].text)).toEqual(structuredContent);
+        } else {
+          expect(answer).toMatchObject(receipt);
+        }
         expect(senders).toEqual([id === "service" ? news : fromEmail ?? (id === "other" ? "sam@example.com" : own)]);
         expect(saveSentEmailObject).toHaveBeenCalledTimes(1);
         expect(saveSentEmailObject).toHaveBeenCalledWith(expect.objectContaining({

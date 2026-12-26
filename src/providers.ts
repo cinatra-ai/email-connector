@@ -10,8 +10,7 @@ export type EmailProviderEntry = { packageName: string; connector: EmailConnecto
 
 /**
  * A provider as read for the acting person. `addresses`
- * holds each address known to be its own, by its lower-case form and in the
- * provider's own spelling.
+ * maps each comparison key to the provider's own spelling.
  */
 export type PersonsEmailProvider = EmailProviderEntry & {
   /** `unknown` when the provider's state could not be read; its other values are then not used. */
@@ -51,7 +50,18 @@ export function isPersonalMailbox({ connector }: EmailProviderEntry): boolean {
 const local = /^[\p{L}\p{M}\p{N}!#$%&'*+/=?^_`{|}~-]+$/u;
 const label = /^[\p{L}\p{N}](?:[\p{L}\p{M}\p{N}-]*[\p{L}\p{M}\p{N}])?$/u;
 
-export const addressKey = (address: string): string => address.trim().toLowerCase();
+export function addressKey(address: string): string {
+  const lower = address.trim().toLowerCase();
+  try {
+    const [user, domain] = addressOf(address).split("@");
+    // A fixed last label keeps URL from interpreting numeric domains as IPv4.
+    const suffix = ".example";
+    const host = new URL(`https://${domain}${suffix}`).hostname;
+    return `${user.toLowerCase()}@${host.slice(0, -suffix.length)}`;
+  } catch {
+    return lower;
+  }
+}
 
 function warnUnread(entry: EmailProviderEntry, what: string, err: unknown): void {
   console.warn(
@@ -87,7 +97,8 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
   const { connector } = entry;
   const addresses = new Map<string, string>();
   const add = (address: string) => {
-    if (!addresses.has(addressKey(address))) addresses.set(addressKey(address), address);
+    const key = addressKey(address);
+    if (!addresses.has(key)) addresses.set(key, address);
   };
   let addressesComplete = true;
   /** Runs one step of the reading; when it fails, further addresses are possible. */
@@ -116,9 +127,11 @@ async function readProvider(entry: EmailProviderEntry, userId: string): Promise<
     add(addressOf(stated));
   });
 
-  if (connector.definition.supportsCustomFrom === true && connector.listFromAddresses) {
+  if (connector.definition.supportsCustomFrom === true) {
     await attempt("the sending addresses", async () => {
-      const listed: unknown = await connector.listFromAddresses!({ userId });
+      if (connector.listFromAddresses === undefined) return;
+      if (typeof connector.listFromAddresses !== "function") throw new Error("listFromAddresses is not a function");
+      const listed: unknown = await connector.listFromAddresses({ userId });
       if (!Array.isArray(listed)) throw new Error("the answer is not a list");
       for (const row of listed) {
         await attempt("a sending address", () => add(addressOf(isObject(row) ? row.email : undefined)));
