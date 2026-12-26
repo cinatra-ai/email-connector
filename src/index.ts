@@ -6,11 +6,9 @@
 // EmailConnectorStatusResult / EmailConnectorId. Re-exports the metadata
 // descriptor from sdk-extensions for convenience.
 //
-// Runtime facade: registerEmailConnector, configureEmailSystem,
-// sendEmailThroughSystem, findReplyThroughSystem,
-// listInstalledEmailConnectors, EmailSystemDeps. Host wires concrete
-// dev-mode override + routing impls at boot via
-// `src/lib/register-email-providers.ts`.
+// Runtime facade: configureEmailSystem, sendEmailThroughSystem,
+// EmailSystemDeps. `register(ctx)` configures it at activation. A provider
+// registers behind the `email-send` capability; there is no other registry.
 //
 // Consumption rule: provider packages (e.g. @cinatra-ai/gmail-connector)
 // import EmailConnector / EmailSystemMessage / EmailSendReceipt /
@@ -36,15 +34,8 @@ export type { EmailConnectorDefinition } from "@cinatra-ai/sdk-extensions";
 // ── Runtime facade ────────────────────────────────────────────────────────
 
 export {
-  registerEmailConnector,
-  listInstalledEmailConnectors,
-  emailConnectorRegistry,
-} from "./registry";
-
-export {
   configureEmailSystem,
   sendEmailThroughSystem,
-  findReplyThroughSystem,
 } from "./facade";
 
 export type { EmailSystemDeps } from "./facade";

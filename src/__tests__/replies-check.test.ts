@@ -200,10 +200,10 @@ describe("email_replies_check: the answers", () => {
     });
   });
 
-  it("cannot tell when the mailbox's own addresses cannot be read", async () => {
+  it.each([[new Error("down")], [Object.create(null)]])("cannot tell when the mailbox read fails (#%#)", async (error) => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const gmail = mailbox("gmail");
-    gmail.getStatus.mockRejectedValue(new Error("down"));
+    gmail.getStatus.mockRejectedValue(error);
     const result = await registerWith([gmail]).handler({ entries: [entry("ada@example.org")] });
     expect(result).toMatchObject({
       items: [{ answer: "cannot_tell", reason: expect.stringContaining("could not be read") }],

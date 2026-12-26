@@ -1,34 +1,12 @@
 import "server-only";
 
-// ---------------------------------------------------------------------------
-// @cinatra-ai/email-connector — provider-agnostic transport facade.
-//
-// The facade is the single chokepoint every outbound email goes through:
-//
-//   caller → sendEmailThroughSystem(msg, opts)
-//     → resolve provider via routing chain
-//     → apply dev-mode override (lifted from connector-gmail to here)
-//     → delegate to provider.send(msg, opts)
-//     → return receipt
-//
-// Today the routing chain is simple — explicit `connectorId` OR the first
-// registered connector. The routing API accepts sender identity, user, and org
-// inputs so host code can implement richer policies such as sender-identity
-// object → user primary → org default → first connected. Single-provider
-// deployments can keep resolving to the first registered connector.
-//
-// Dev-mode override centralization: the facade owns recipient rewriting so
-// every provider receives the same sanitized message before send. This prevents
-// per-connector drift and keeps provider packages focused on transport.
-// ---------------------------------------------------------------------------
+// Route by sender address when given, otherwise by provider, identity or
+// registration order. Apply the development override and record successful sends.
 
-import type {
-  EmailConnector,
-  EmailReplyMatch,
-  EmailSendReceipt,
-  EmailSystemMessage,
-} from "./contract";
-import { emailConnectorRegistry } from "./registry";
+import { errorText } from "./error-text";
+import { chooseSender } from "./choose-sender";
+import type { EmailSendReceipt, EmailSystemMessage } from "./contract";
+import type { EmailProviderEntry } from "./providers";
 
 // ---------------------------------------------------------------------------
 // Host-side persistence hooks (DI — host injects via configureEmailSystem)
@@ -74,20 +52,14 @@ export interface EmailTransportCorrelation {
 }
 
 /**
- * Host-side persistence + routing dependencies. The facade is provider-
- * neutral; it knows NOTHING about which DB shape stores email events or
- * which routing policy resolves sender identity → connector. Host wires
- * concrete impls at boot via `configureEmailSystem`.
+ * The connector's `register(ctx)` wires the host's persistence and routing
+ * dependencies via `configureEmailSystem`.
  */
 export interface EmailSystemDeps {
-  /** Resolve which registered connector to use for this send. Returns null
-   *  when no explicit/identity routing step resolves — the facade then falls
-   *  back to the FIRST registered connector (the registry-fallback step lives
-   *  here, not host-side, so the host names no provider). */
+  listProviders: () => readonly EmailProviderEntry[];
   resolveConnectorId: (opts: {
-    explicitConnectorId?: string;
     senderIdentityId?: string;
-    userId?: string;
+    userId: string;
     orgId?: string;
   }) => Promise<string | null>;
 
@@ -111,6 +83,8 @@ export interface EmailSystemDeps {
     receipt: EmailSendReceipt;
     routing: {
       connectorId: string;
+      /** The package the provider that sent registered under. */
+      providerPackageName: string;
       senderIdentityId?: string;
       userId?: string;
       orgId?: string;
@@ -122,19 +96,9 @@ export interface EmailSystemDeps {
      */
     correlation?: EmailTransportCorrelation;
   }) => Promise<void>;
-
-  /**
-   * OPTIONAL (transport-registration cutover): lazy source of connectors that self-registered behind the
-   * `email-send` capability (a provider extension's serverEntry doing
-   * `ctx.capabilities.registerProvider("email-send", …)`). Forwarded to the
-   * registry's external resolver so BOTH read paths (get-by-id and listAll)
-   * merge capability providers — neither the facade nor the host imports a
-   * provider package, and a capability teardown is reflected immediately.
-   */
-  resolveConnectorProviders?: () => readonly EmailConnector[];
 }
 
-// CROSS-COMPILATION SINGLETON: same hazard as emailConnectorRegistry —
+// CROSS-COMPILATION SINGLETON:
 // Next.js 16 produces SEPARATE bundler compilations for instrumentation,
 // route handlers, RSC, etc. Each compilation gets its own copy of this
 // module file, so a plain module-level `let _deps` produces a DIFFERENT
@@ -144,8 +108,10 @@ export interface EmailSystemDeps {
 // Anchoring the deps slot on globalThis via a namespaced+versioned
 // Symbol.for() key makes the configuration visible across every
 // compilation in the same Node process.
+// The version moves with the shape of `EmailSystemDeps`, so two builds of this
+// package in one process keep their own slot.
 const EMAIL_SYSTEM_DEPS_KEY = Symbol.for(
-  "@cinatra-ai/email-connector:facade-deps/v1",
+  "@cinatra-ai/email-connector:facade-deps/v3",
 );
 type DepsHolder = { [k: symbol]: EmailSystemDeps | null | undefined };
 const _depsHolder = globalThis as unknown as DepsHolder;
@@ -156,15 +122,9 @@ function _writeDeps(deps: EmailSystemDeps | null): void {
   _depsHolder[EMAIL_SYSTEM_DEPS_KEY] = deps;
 }
 
-/**
- * Wire host-side persistence + routing into the facade. Called once at
- * boot from `src/lib/register-email-providers.ts`.
- */
+/** Wire the host's services into the facade. Called at activation. */
 export function configureEmailSystem(deps: EmailSystemDeps): void {
   _writeDeps(deps);
-  // Forward the optional capability-provider resolver to the registry so both
-  // read paths merge capability-registered connectors lazily (blog model).
-  emailConnectorRegistry.setExternalResolver(deps.resolveConnectorProviders ?? null);
 }
 
 function getDeps(): EmailSystemDeps {
@@ -172,69 +132,47 @@ function getDeps(): EmailSystemDeps {
   if (!deps) {
     throw new Error(
       "@cinatra-ai/email-connector: email system not configured. " +
-        "Call configureEmailSystem(deps) at boot (typically from " +
-        "src/lib/register-email-providers.ts).",
+        "This extension's register(ctx) configures it at activation.",
     );
   }
   return deps;
-}
-
-/** Routing-chain fallback: the FIRST registered connector. */
-function firstRegisteredConnectorId(): string {
-  const first = emailConnectorRegistry.listAll()[0];
-  if (!first) {
-    throw new Error(
-      "@cinatra-ai/email-connector: no email connector is registered. " +
-        "A provider extension registers one behind the `email-send` capability " +
-        "from its serverEntry (or via registerEmailConnector at boot).",
-    );
-  }
-  return first.definition.connectorId;
-}
-
-function getProvider(id: string): EmailConnector {
-  const connector = emailConnectorRegistry.get(id);
-  if (!connector) {
-    const known = emailConnectorRegistry
-      .listAll()
-      .map((c) => c.definition.connectorId)
-      .join(", ");
-    throw new Error(
-      `@cinatra-ai/email-connector: no email connector registered for id "${id}". ` +
-        `Registered: [${known || "<none>"}]. ` +
-        `Add a registerEmailConnector(...) call in src/lib/register-email-providers.ts.`,
-    );
-  }
-  return connector;
 }
 
 // ---------------------------------------------------------------------------
 // Public facade
 // ---------------------------------------------------------------------------
 
-/**
- * Send an email through the registered transport for the resolved
- * connector. Provider-agnostic — caller passes a generic
- * `EmailSystemMessage`; the facade picks the connector via routing chain
- * + applies dev-mode override + delegates.
- *
- * Throws if (a) no email connector is registered, (b) routing chain
- * cannot resolve to a registered provider, (c) the provider's `send`
- * throws (dev-mode-misconfig / network / auth — provider-specific), (d)
- * `requireFromHonoured` is set, the message names a `fromEmail` and the
- * resolved provider does not declare `supportsCustomFrom: true`: such a
- * provider would send from its own address instead. Nothing is sent then.
- * Whether the address is one the acting person may send from is the
- * provider's check (Gmail: the person's connected account or one of its
- * verified send-as addresses); it refuses any other.
- */
+/** The mail left. The rest is what the provider's receipt says; `notRead` names
+ *  other providers that could not be read and may own the sender address too. */
+export type EmailSendResult = Omit<EmailSendReceipt, "providerMessageId"> & {
+  sent: true;
+  /** Absent when the receipt names none. */
+  providerMessageId?: string;
+  notRead?: string[];
+};
+
+const RECEIPT_IDS = ["providerMessageId", "providerThreadId", "internetMessageId"] as const;
+
+function receiptText(receipt: unknown, key: keyof EmailSendReceipt): string | undefined {
+  if (typeof receipt !== "object" || receipt === null) return undefined;
+  try {
+    const value = (receipt as EmailSendReceipt)[key];
+    return typeof value === "string" && value.trim() ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Send once and let the provider's own errors reach the caller. */
 export async function sendEmailThroughSystem(
   msg: EmailSystemMessage,
   opts?: {
+    /** A named provider must own any supplied address. */
     connectorId?: string;
-    senderIdentityId?: string;
+    /** The person the call or the run belongs to. */
     userId?: string;
     orgId?: string;
+    senderIdentityId?: string;
     /**
      * Soft-provenance correlation (campaign / contact / run — cinatra#1456; plus
      * the test-delivery submissionId / draftId — cinatra#1625/#1947), forwarded
@@ -242,88 +180,58 @@ export async function sendEmailThroughSystem(
      * interpret it.
      */
     correlation?: EmailTransportCorrelation;
-    /**
-     * Refuse, with nothing sent, a message whose `fromEmail` the resolved
-     * provider cannot honour (`email_send` sets it when a call names a sender).
-     */
-    requireFromHonoured?: boolean;
   },
-): Promise<EmailSendReceipt> {
+): Promise<EmailSendResult> {
   const deps = getDeps();
-  const connectorId =
-    (await deps.resolveConnectorId({
-      explicitConnectorId: opts?.connectorId,
-      senderIdentityId: opts?.senderIdentityId,
-      userId: opts?.userId,
-      orgId: opts?.orgId,
-    })) ?? firstRegisteredConnectorId();
-  const connector = getProvider(connectorId);
-  if (
-    opts?.requireFromHonoured === true &&
-    typeof msg.fromEmail === "string" &&
-    msg.fromEmail.trim().length > 0 &&
-    connector.definition.supportsCustomFrom !== true
-  ) {
+  const { userId, orgId } = opts ?? {};
+  if (!userId) {
     throw new Error(
-      `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot send from ` +
-        `${msg.fromEmail}. Connect a mailbox that sends from that address.`,
+      "No email was sent: the call or run belongs to no person, so there is no mailbox to send from. " +
+        "Start it as a signed-in person.",
     );
   }
-  const msgWithOverride = deps.applyDevModeOverride(msg);
-  const receipt = await connector.send(msgWithOverride, { userId: opts?.userId });
+  const { fromEmail: requested, ...mail } = msg;
+  const senderIdentityId = opts?.senderIdentityId;
+  let connectorId = opts?.connectorId?.trim() || undefined;
+  if (!requested?.trim() && !connectorId) {
+    connectorId = (await deps.resolveConnectorId({ senderIdentityId, userId, orgId })) ?? undefined;
+  }
+  const { provider, fromEmail, notRead } = await chooseSender(deps.listProviders(), userId, connectorId, requested);
+  const outgoing = deps.applyDevModeOverride(fromEmail ? { ...mail, fromEmail } : mail);
+  const { connectorId: id, name } = provider.connector.definition;
+  const { packageName: providerPackageName } = provider;
+  const { saveSentEmailObject } = deps;
+  const original = await provider.connector.send(outgoing, { userId });
+  const receipt: Omit<EmailSendResult, "sent" | "notRead"> = {
+    providerId: receiptText(original, "providerId") ?? id,
+    sentAt: receiptText(original, "sentAt") ?? new Date().toISOString(),
+  };
+  for (const key of RECEIPT_IDS) {
+    const value = receiptText(original, key);
+    if (value) receipt[key] = value;
+  }
 
-  // Best-effort sent-email object write. The send already succeeded;
-  // failure here is logged but never thrown.
-  if (deps.saveSentEmailObject) {
-    void deps.saveSentEmailObject({
-      msg: msgWithOverride,
-      receipt,
-      routing: {
-        connectorId,
-        senderIdentityId: opts?.senderIdentityId,
-        userId: opts?.userId,
-        orgId: opts?.orgId,
-      },
-      // Thread correlation through to the host writer (cinatra#1456). Present
-      // only when the caller supplied it (campaign sends); absent for plain
-      // MCP / platform sends.
-      ...(opts?.correlation ? { correlation: opts.correlation } : {}),
+  if (saveSentEmailObject) {
+    void Promise.resolve().then(() => {
+      const { providerMessageId } = receipt;
+      if (!providerMessageId) {
+        console.warn(`[email-connector] no record of a sent email: ${name} named no message id (send succeeded)`);
+        return;
+      }
+      return saveSentEmailObject({
+        msg: outgoing,
+        receipt: { ...receipt, providerMessageId },
+        routing: { connectorId: id, providerPackageName, senderIdentityId, userId, orgId },
+        ...(opts?.correlation ? { correlation: opts.correlation } : {}),
+      });
     }).catch((err) => {
-      console.warn(
-        `[email-connector] sent-email object write failed (send succeeded): ${err instanceof Error ? err.message : String(err)}`,
-      );
+      try {
+        console.warn(`[email-connector] sent-email object write failed (send succeeded): ${errorText(err)}`);
+      } catch {
+        // Logging is best effort too.
+      }
     });
   }
 
-  return receipt;
-}
-
-/**
- * Look for a reply on the given thread for the given recipient. Same
- * routing chain as `sendEmailThroughSystem`.
- */
-export async function findReplyThroughSystem(opts: {
-  providerThreadId?: string;
-  recipientEmail: string;
-  sentAfter?: string;
-  connectorId?: string;
-  senderIdentityId?: string;
-  userId?: string;
-  orgId?: string;
-}): Promise<EmailReplyMatch | null> {
-  const deps = getDeps();
-  const connectorId =
-    (await deps.resolveConnectorId({
-      explicitConnectorId: opts.connectorId,
-      senderIdentityId: opts.senderIdentityId,
-      userId: opts.userId,
-      orgId: opts.orgId,
-    })) ?? firstRegisteredConnectorId();
-  const connector = getProvider(connectorId);
-  return connector.findReply({
-    providerThreadId: opts.providerThreadId,
-    recipientEmail: opts.recipientEmail,
-    sentAfter: opts.sentAfter,
-    userId: opts.userId,
-  });
+  return { sent: true, ...receipt, ...(notRead.length > 0 ? { notRead } : {}) };
 }

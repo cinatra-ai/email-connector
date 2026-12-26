@@ -4,8 +4,6 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 // throws outside a Next bundle.
 vi.mock("server-only", () => ({}));
 
-import { configureEmailSystem } from "../facade";
-import { emailConnectorRegistry } from "../registry";
 import { registerEmailPrimitives } from "../mcp/module";
 import { register } from "../register";
 import type { EmailConnector, EmailSendReceipt, EmailSystemMessage } from "../contract";
@@ -14,6 +12,8 @@ import type { EmailConnector, EmailSendReceipt, EmailSystemMessage } from "../co
 // host fills `fromEmail` from that row on an agent run. The mail goes out from
 // that address, or the call is refused with nothing sent: never from another
 // mailbox.
+
+let provider: EmailConnector;
 
 const RECEIPT: EmailSendReceipt = {
   providerId: "fakemail",
@@ -39,6 +39,7 @@ function ownMailboxProvider(): EmailConnector {
       description: "",
       settingsHref: "/connectors/fakemail",
       supportsCustomFrom: true,
+      connectionScope: "user",
     },
     send: vi.fn(async (msg: EmailSystemMessage, options?: { userId?: string }) => {
       const from = msg.fromEmail ?? OWN[0];
@@ -47,7 +48,8 @@ function ownMailboxProvider(): EmailConnector {
       return RECEIPT;
     }),
     findReply: vi.fn(async () => null),
-    getStatus: vi.fn(async () => ({ status: "connected" as const })),
+    getStatus: vi.fn(async () => ({ status: "connected" as const, accountEmail: OWN[0] })),
+    listFromAddresses: vi.fn(async () => [{ email: OWN[1] }]),
   };
 }
 
@@ -67,7 +69,9 @@ function fixedFromProvider(supportsCustomFrom?: false): EmailConnector {
       return RECEIPT;
     }),
     findReply: vi.fn(async () => null),
-    getStatus: vi.fn(async () => ({ status: "connected" as const })),
+    getStatus: vi.fn(async () => ({ status: "connected" as const, accountEmail: "noreply@instance.example" })),
+    // Listed, and still never what it sends from.
+    listFromAddresses: vi.fn(async () => [{ email: "alias@example.com" }]),
   };
 }
 
@@ -91,7 +95,10 @@ function ctxHandler(): Handler {
   const routing = { resolveConnectorId: async () => null, applyDevModeOverride: (m: EmailSystemMessage) => m };
   register({
     capabilities: {
-      resolveProviders: (key: string) => (key === "@cinatra-ai/host:email-routing" ? [{ impl: routing }] : []),
+      resolveProviders: (key: string) => ({
+          "@cinatra-ai/host:email-routing": [{ impl: routing }],
+          "email-send": [{ packageName: "@example/provider", impl: provider }],
+        })[key] ?? [],
       registerProvider: vi.fn(),
     },
     mcp: {
@@ -104,10 +111,10 @@ function ctxHandler(): Handler {
   return handler!;
 }
 
+// The facade is configured by register(ctx) on both roads, as in the host.
 function useProvider(connector: EmailConnector): void {
-  emailConnectorRegistry._clearForTests();
-  emailConnectorRegistry.register(connector);
-  configureEmailSystem({ resolveConnectorId: async () => null, applyDevModeOverride: (m) => m });
+  provider = connector;
+  ctxHandler();
 }
 
 // The call an agent run's step sends after the host filled it from the card.
@@ -138,7 +145,7 @@ describe("email_send sends from the approved From or not at all (cinatra#4860)",
       useProvider(ownMailboxProvider());
       const handler = handlerOf();
       await expect(handler({ ...runCall, fromEmail: "ceo@other.example" }, {})).rejects.toThrow(
-        "cannot send as ceo@other.example",
+        "sends from ceo@other.example",
       );
       expect(transport).not.toHaveBeenCalled();
     });
@@ -148,13 +155,13 @@ describe("email_send sends from the approved From or not at all (cinatra#4860)",
         useProvider(fixedFromProvider(declared));
         const handler = handlerOf();
         await expect(handler(runCall, {})).rejects.toThrow(
-          "no email was sent: Fixedmail cannot send from alias@example.com",
+          "No email was sent: no mailbox or sending service you can use sends from alias@example.com",
         );
         expect(transport).not.toHaveBeenCalled();
       });
     }
 
-    it(`${path}: a chat call without a sender still sends from the default mailbox`, async () => {
+    it(`${path}: a chat call without a sender still sends from the one provider's own address`, async () => {
       useProvider(fixedFromProvider(false));
       const handler = handlerOf();
       const { fromEmail: _omitted, artifactId: _a, representationRevisionId: _r, ...chat } = runCall;

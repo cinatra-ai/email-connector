@@ -18,6 +18,7 @@
 // from the input, and no text of a mail is returned.
 
 import { z } from "zod";
+import { errorText } from "../error-text";
 import type { EmailConnector } from "../contract";
 
 export const EMAIL_REPLIES_CHECK_TOOL_NAME = "email_replies_check";
@@ -105,7 +106,7 @@ const unreadable = (name: string) =>
 
 function warn(name: string, err: unknown): void {
   console.warn(
-    `[email-connector] ${EMAIL_REPLIES_CHECK_TOOL_NAME}: reading ${name} failed: ${err instanceof Error ? err.message : String(err)}`,
+    `[email-connector] ${EMAIL_REPLIES_CHECK_TOOL_NAME}: reading ${name} failed: ${errorText(err)}`,
   );
 }
 

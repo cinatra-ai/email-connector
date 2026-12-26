@@ -14,7 +14,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { sendEmailThroughSystem } from "../facade";
-import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
+import { EMAIL_SEND_OUTWARD, EMAIL_SEND_TOOL_DESCRIPTION, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
 // Structural tool-server type — the narrow `registerTool` surface this module
 // uses. Kept STRUCTURAL (not imported from `@cinatra-ai/mcp-server`) so the
 // connector depends only on the SDK; the host's real `McpRuntimeToolServer`,
@@ -43,11 +43,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
     "email_send",
     {
       title: "email_send",
-      description:
-        "Send a single transactional email via the user's primary email connector " +
-        "(or an explicit connectorId / senderIdentityId override). Provider-agnostic " +
-        "wrapper around the @cinatra-ai/email-connector facade — works with Gmail today " +
-        "and any future provider (SMTP, SES, Outlook) the operator registers.",
+      description: EMAIL_SEND_TOOL_DESCRIPTION,
       inputSchema: emailSendInputSchema,
       ...EMAIL_SEND_OUTWARD,
     },
@@ -59,14 +55,13 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
       // Resolve the trusted actor from the request/run context via the
       // host-injected resolver (NOT the MCP SDK `extra`, which carries no actor).
       const actor = resolveActor ? await resolveActor() : {};
-      // Treat ""/whitespace as absent so a blank userId/orgId doesn't run a
-      // doomed sender-identity lookup with ownerId="".
+      // Treat ""/whitespace as absent: a call without a person sends nothing.
       const nonEmpty = (v: unknown): string | undefined =>
         typeof v === "string" && v.trim().length > 0 ? v : undefined;
       const userId = nonEmpty(actor?.userId);
       const orgId = nonEmpty(actor?.orgId);
 
-      const receipt = await sendEmailThroughSystem(
+      const result = await sendEmailThroughSystem(
         {
           to: message.to,
           subject: message.subject,
@@ -84,10 +79,10 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
         content: [
           {
             type: "text",
-            text: JSON.stringify(receipt),
+            text: JSON.stringify(result),
           },
         ],
-        structuredContent: receipt as unknown as Record<string, unknown>,
+        structuredContent: result as unknown as Record<string, unknown>,
       };
     },
   );
