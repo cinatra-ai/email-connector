@@ -9,7 +9,7 @@ const person = "person-1";
 const own = "ada@example.com";
 const news = "news@example.com";
 const mail = { to: "lee@example.com", subject: "Hello", textBody: "Body" };
-type Delivery = [provider: string, fromEmail: string | undefined, userId: string | undefined];
+type Delivery = readonly [provider: string, fromEmail: string | undefined, userId: string | undefined];
 const deliveries: Delivery[] = [];
 const senders: string[] = [];
 const saveSentEmailObject = vi.fn(async (_input: unknown) => undefined);
@@ -19,7 +19,7 @@ beforeEach(() => {
   saveSentEmailObject.mockClear();
 });
 
-type State = "connected" | "hidden" | "unreadable" | "list fails" | "send only" | "off" | "no key";
+type State = "account only" | "connected" | "hidden" | "unreadable" | "list fails" | "send only" | "off" | "no key";
 function provider(id: string, account: string, state: State, mailbox: boolean) {
   const off = state === "off" || state === "no key";
   return {
@@ -48,9 +48,8 @@ function provider(id: string, account: string, state: State, mailbox: boolean) {
         // Main passes a literal blank through. It names no sender.
         let from = message.fromEmail?.trim() ? message.fromEmail : undefined;
         if (mailbox && from) {
-          const open = from.indexOf("<");
-          const close = from.indexOf(">", open + 1);
-          from = (open >= 0 && close >= 0 ? from.slice(open + 1, close) : from).trim();
+          from = (/<([^>]+)>/.exec(from)?.[1] ?? from).trim();
+          if (state === "account only" && from.toLowerCase() !== account.toLowerCase()) throw new Error("Wrong account");
         }
         deliveries.push([id, from, options.userId]);
         senders.push(mailbox && from ? from : account);
@@ -113,7 +112,6 @@ const noPerson = { userId: undefined };
 const named = { connectorId: "service" };
 const ascii = "ada@xn--bcher-kva.example";
 const unicode = "ada@bücher.example";
-const display = "Ada <ADA@EXAMPLE.COM>";
 type Row = [name: string, providers: Provider[], call: object, leaves: Delivery, host?: Host];
 function sends(rows: Row[]) {
   for (const [name, providers, call, leaves, host] of rows) {
@@ -176,8 +174,6 @@ describe("sends on main and here", () => {
     ["mailbox address named, mailbox registered first", [mailbox(), service()], { fromEmail: own }, ["box", own, person]],
     ["address and sender identity both name the mailbox", [mailbox(), service()], { fromEmail: own, senderIdentityId: "box-id" }, ["box", own, person]],
     ["list cannot be read but the account's own address is named", [mailbox("list fails")], { fromEmail: own }, ["box", own, person]],
-    ["display name and capital letters", [mailbox()], { fromEmail: display }, ["box", "ADA@EXAMPLE.COM", person]],
-    ["unquoted comma", [mailbox()], { fromEmail: "Lovelace, Ada <ada@example.com>" }, ["box", own, person]],
     ["mailbox address named with an ASCII domain", [mailbox("connected", ascii), service()], { fromEmail: ascii }, ["box", ascii, person]],
     ["mailbox address named with a Unicode domain", [mailbox("connected", unicode), service()], { fromEmail: unicode }, ["box", unicode, person]],
   ]);
@@ -214,33 +210,84 @@ describe("nothing leaves on main and here", () => {
   }
 });
 
+const nobody = (address: string) =>
+  `No email was sent: no mailbox or sending service you can use sends from ${address}. Connect the mailbox of that address, or refresh its sending addresses.`;
+
+async function checkSender(call: Promise<unknown>, main: Delivery | undefined, here: Delivery | string) {
+  const result = await call.then(() => true, (error: Error) => error.message);
+  if (result !== (typeof here === "string" ? here : true)) {
+    expect(result).toBe(main ? true : "Wrong account");
+    if (main) expect(deliveries).toEqual([main]);
+    else expect(deliveries).toEqual([]);
+    expect.fail("as on main");
+  }
+  if (typeof here === "string") {
+    expect(deliveries).toEqual([]);
+    expect(saveSentEmailObject).not.toHaveBeenCalled();
+  } else expect(deliveries).toEqual([here]);
+}
+
+const ada: Delivery = ["box", own, person];
+describe("sender forms", () => {
+  const caps: Delivery = ["box", own.toUpperCase(), person];
+  const refused = undefined;
+  for (const [label, fromEmail, main, here] of [
+    ["bare", own, ada, ada],
+    ["padded", " ada@example.com ", ada, ada],
+    ["name", "Ada <ada@example.com>", ada, ada],
+    ["empty name", "<ada@example.com>", ada, ada],
+    ["case", "Ada < ADA@EXAMPLE.COM >", caps, caps],
+    ["comma", "Lovelace, Ada <ada@example.com>", ada, ada],
+    ["handle", "Sales, @Acme <ada@example.com>", ada, ada],
+    ["quoted handle", '"@Acme" <ada@example.com>', ada, ada],
+    ["quoted comma", '"Lovelace, Ada" <ada@example.com>', ada, ada],
+    ["escaped quotes", '"Ada \\"A\\" Lovelace" <ada@example.com>', ada, ada],
+    ["nickname", 'Ada "A" Lovelace <ada@example.com>', ada, ada],
+    ["quoted brackets", '"Sales <west>" <ada@example.com>', refused, ada],
+    ["address in name", "news@example.com Ada <ada@example.com>", ada, refused],
+    ["address before comma", "news@example.com, Ada <ada@example.com>", ada, refused],
+    ["quoted address", '"news@example.com" <ada@example.com>', ada, refused],
+    ["same address", "ada@example.com <ada@example.com>", ada, refused],
+    ["short domain", "Sales@Acme <ada@example.com>", ada, refused],
+    ["two names", "Ada <ada@example.com>, News <news@example.com>", ada, refused],
+    ["comment", "Ada <ada@example.com> (work)", ada, refused],
+    ["open quote", '"Ada <ada@example.com>', ada, refused],
+    ["quoted mailbox", '"Sales <news@example.com>" <ada@example.com>', refused, refused],
+    ["comma list", "ada@example.com, news@example.com", refused, refused],
+    ["space list", "ada@example.com news@example.com", refused, refused],
+    ["open bracket", "Ada <ada@example.com", refused, refused],
+    ["empty brackets", "Ada <>", refused, refused],
+    ["two pairs", "Sales <west> <ada@example.com>", refused, refused],
+    ["name alone", "Ada", refused, refused],
+    ["missing brackets", '"Ada" ada@example.com', refused, refused],
+  ] as const) {
+    for (const road of ["register", "module"] as const) {
+      it(road + " " + label, async () => {
+        const send = handlers([mailbox("account only")])[road];
+        await checkSender(send({ ...mail, fromEmail }), main, here ?? nobody(fromEmail));
+      });
+    }
+  }
+});
+
 describe("sends on main, refused here", () => {
   const unknown = (address: string) =>
     `No email was sent: it is not known whether box can send from ${address}. box could not be read. Check that it is connected, then try again.`;
-  const nobody = (address: string) =>
-    `No email was sent: no mailbox or sending service you can use sends from ${address}. Connect the mailbox of that address, or refresh its sending addresses.`;
-  const trailing = "Ada <ada@example.com> extra";
-  const two = "Ada <ada@example.com>, News <news@example.com>";
-  const rows: [name: string, providers: Provider[], main: Delivery, refusal: string, input?: string][] = [
-    ["text after the bracket", [mailbox()], ["box", own, person], nobody(trailing), trailing],
-    ["two mailboxes in one text", [mailbox()], ["box", own, person], nobody(two), two],
-    ["mailbox state cannot be read", [mailbox("unreadable")], ["box", own, person], unknown(own)],
-    ["not connected but send works", [mailbox("send only")], ["box", own, person],
+  for (const [name, providers, main, refusal] of [
+    ["mailbox state cannot be read", [mailbox("unreadable")], ada, unknown(own)],
+    ["not connected but send works", [mailbox("send only")], ada,
       "No email was sent: ada@example.com belongs to box, which is not connected. Connect it, then try again."],
     ["list cannot be read for another address", [mailbox("list fails")], ["box", news, person], unknown(news)],
-    ["account address neither stated nor listed", [mailbox("hidden")], ["box", own, person], nobody(own)],
+    ["account address neither stated nor listed", [mailbox("hidden")], ada, nobody(own)],
     ["added address missing from the list", [mailbox()], ["box", news, person], nobody(news)],
     ["domain spelled differently", [mailbox("connected", unicode)], ["box", ascii, person], nobody(ascii)],
-    ["two mailboxes with the same address", [mailbox(), provider("other", own, "connected", true)], ["box", own, person],
+    ["two mailboxes with the same address", [mailbox(), provider("other", own, "connected", true)], ada,
       "No email was sent: box and other each send from ada@example.com. Name one of them."],
-  ];
-  for (const [name, providers, main, refusal, fromEmail = main[1]] of rows) {
+  ] as const) {
     for (const road of ["register", "module"] as const) {
       it(road + " " + name, async () => {
-        const send = handlers(providers)[road];
-        await expect(send({ ...mail, fromEmail })).rejects.toThrow(new Error(refusal));
-        expect(deliveries).toEqual([]);
-        expect(saveSentEmailObject).not.toHaveBeenCalled();
+        const send = handlers([...providers])[road];
+        await checkSender(send({ ...mail, fromEmail: main[1] }), main, refusal);
       });
     }
   }

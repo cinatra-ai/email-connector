@@ -1,37 +1,14 @@
 import type { EmailConnector } from "./contract";
 
 export function readAddress(value: string): string | undefined {
-  let open = -1;
-  let close = -1;
-  let quoted = false;
-  let quotedBracket = false;
-  let separator = false;
-  let at = false;
+  const address = /^[^\s<>,;"@]+@[^\s<>,;"@]+$/;
+  const text = value.trim();
+  if (address.test(text)) return text;
 
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (close >= 0) {
-      if (ch.trim()) return undefined;
-    } else if (quoted) {
-      if (ch === "\\") i++;
-      else if (ch === '"') quoted = false;
-      if (value[i] === "<" || value[i] === ">") quotedBracket = true;
-    } else if (ch === '"') {
-      quoted = true;
-    } else if (ch === "<") {
-      if (open >= 0) return undefined;
-      open = i;
-      quotedBracket = false; // Brackets in the display name are harmless.
-    } else if (ch === ">") {
-      if (open < 0) return undefined;
-      close = i;
-    } else if (open < 0) {
-      if (ch === "," || ch === ";") separator = true;
-      if (ch === "@") at = true;
-    }
-  }
-  if (quoted || quotedBracket || (open >= 0 && close < 0) || (separator && at)) return undefined;
-  return (open < 0 ? value : value.slice(open + 1, close)).trim() || undefined;
+  const named = /^((?:[^"<>]|"(?:[^"\\]|\\.)*"(?!@[^\s,;:")>]))*)<([^<>]*)>$/s.exec(text);
+  if (!named || /^.*[^\s,;:"(<]@[^\s,;:")>]/s.test(named[1])) return undefined;
+  const from = named[2].trim();
+  return address.test(from) ? from : undefined;
 }
 
 type Ownership = "owns" | "off" | "no" | "unknown";

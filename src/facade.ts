@@ -278,7 +278,7 @@ export async function sendEmailThroughSystem(
       routing: {
         connectorId,
         senderIdentityId: opts?.senderIdentityId,
-        userId: opts?.userId,
+        userId,
         orgId: opts?.orgId,
       },
       // Thread correlation through to the host writer (cinatra#1456). Present

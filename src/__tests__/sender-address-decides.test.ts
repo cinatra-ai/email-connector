@@ -66,8 +66,6 @@ async function refuses(call: Promise<unknown>, reason: string) {
 }
 
 const box = provider("box");
-const news = provider("news", "news@example.com");
-const quotedSales = '"Sales <news@example.com>" <ada@example.com>';
 const other = provider("other");
 const service = provider("service", own, { service: true });
 const brokenList = provider("box", own, { list: fails });
@@ -84,7 +82,7 @@ for (const reverse of [false, true]) {
       for (const p of reverse ? [...providers].reverse() : providers) emailConnectorRegistry.register(p);
     }
 
-    const deliveries: [string, EmailConnector[], string, string, string?, string?][] = [
+    const deliveries: [string, EmailConnector[], string, string, string?][] = [
       ["mailbox before service", [box, service], own, "box"],
       ["known service beside unreadable mailbox", [down, service], own, "service"],
       ["mailbox beside unreadable mailbox", [down, other], own, "other"],
@@ -94,31 +92,24 @@ for (const reverse of [false, true]) {
       ["named service owns the address", [box, service], own, "service", "service"],
       ["named mailbox breaks a tie", [box, other], own, "other", "other"],
       ["account needs no list", [brokenList], own, "box"],
-      ["bare address", [box], " ada@example.com ", "box", undefined, own],
-      ["quoted address in the name", [box, news], quotedSales, "box", undefined, own],
-      ["quoted comma", [box], '"Lovelace, Ada" <ada@example.com>', "box", undefined, own],
-      ["escaped quote", [box, news], '"Sales \\" <news@example.com>" <ada@example.com>', "box", undefined, own],
-      ["unquoted comma", [box], "Lovelace, Ada <ada@example.com>", "box", undefined, own],
-      ["trim spaces and keep case", [box], " Ada < ADA@EXAMPLE.COM > ", "box", undefined, "ADA@EXAMPLE.COM"],
       ["listed address with no account", [provider("box", own, {
         status: () => ({ status: "connected", accountEmail: null }),
         list: () => [{ email: "Ada <ADA@EXAMPLE.COM>" }],
       })], own, "box"],
     ];
-    for (const [label, providers, fromEmail, id, connectorId, address = fromEmail] of deliveries) {
+    for (const [label, providers, fromEmail, id, connectorId] of deliveries) {
       it(label, async () => {
         install(providers);
         const message = { ...mail, fromEmail };
         const original = structuredClone(message);
-        const expected = { ...original, fromEmail: address };
         await sendEmailThroughSystem(message, { userId, connectorId, senderIdentityId: "id-1" });
-        expect(sent.mock.calls).toEqual([[id, expected, { userId }]]);
+        expect(sent.mock.calls).toEqual([[id, original, { userId }]]);
         expect(sent.mock.calls[0][1]).not.toBe(message);
         expect(message).toEqual(original);
         expect(resolveConnectorId).not.toHaveBeenCalled();
         expect(saveSentEmailObject).toHaveBeenCalledWith(expect.objectContaining({
-          msg: expected,
-          routing: expect.objectContaining({ connectorId: id, senderIdentityId: "id-1" }),
+          msg: original,
+          routing: expect.objectContaining({ connectorId: id, userId, senderIdentityId: "id-1" }),
         }));
         if (connectorId || providers.includes(brokenList)) {
           expect(read.mock.calls).toEqual([[id, "state", { userId }]]);
@@ -140,7 +131,6 @@ for (const reverse of [false, true]) {
       ["listed while off", [off], alias, "sales@example.com belongs to box, which is not connected. Connect it, then try again."],
       ["no providers", [], own, nobody(own)],
       ["fixed sender cannot use its list", [service], alias, nobody(alias)],
-      ["only the address in the name is owned", [news], quotedSales, nobody(quotedSales)],
       ["numeric domains", [provider("box", "ada@2130706433")], "ada@127.1", nobody("ada@127.1")],
       ["named non-owner", [box, service], alias, "service cannot send from sales@example.com.", "service"],
       ["named unreadable mailbox", [down, service], own, unknown, "box"],
@@ -160,32 +150,23 @@ for (const reverse of [false, true]) {
 
 describe("unreadable sender refused before asking providers", () => {
   for (const fromEmail of [
-    "news@example.com, Ada <ada@example.com>",
-    "<news@example.com> <ada@example.com>",
-    "ada@example.com, news@example.com",
+    '"Sales <news@example.com>" <ada@example.com>',
+    '"x y"@example.com Ada <ada@example.com>',
     "ada@example.com; news@example.com",
-    '"Ada <ada@example.com>',
-    "Ada <ada@example.com> extra",
-    "Ada <ada@example.com",
     "ada@example.com>",
     ">ada@example.com<",
     '"Ada <ada@example.com>"',
-    "Ada <>",
+    "a@@example.com",
+    "@example.com",
+    "ada@",
+    ...["<", '"', "\\", "@"].map(ch => ch.repeat(100_000)),
   ]) {
-    it(fromEmail, async () => {
+    it(fromEmail.slice(0, 60), async () => {
       emailConnectorRegistry.register(box);
       await refuses(sendEmailThroughSystem({ ...mail, fromEmail }, { userId }), nobody(fromEmail));
       expect(read).not.toHaveBeenCalled();
     });
   }
-
-  it("refuses long runs of opening brackets and unmatched quotes", async () => {
-    emailConnectorRegistry.register(box);
-    for (const fromEmail of ["<".repeat(100_001), '"'.repeat(100_001)]) {
-      await refuses(sendEmailThroughSystem({ ...mail, fromEmail }, { userId }), nobody(fromEmail));
-    }
-    expect(read).not.toHaveBeenCalled();
-  });
 });
 
 describe("an unreadable answer leaves ownership unknown", () => {
@@ -213,26 +194,19 @@ describe("an unreadable answer leaves ownership unknown", () => {
 
 describe("the person on a direct send", () => {
   for (const id of [undefined, "", "   ", "\t", userId]) {
-    if (id !== userId) {
-      it(`uses host routing for a named address with userId ${JSON.stringify(id)}`, async () => {
-        emailConnectorRegistry.register(down);
-        emailConnectorRegistry.register(other);
-        const message = { ...mail, fromEmail: own };
-        await sendEmailThroughSystem(message, { userId: id });
-        expect(resolveConnectorId).toHaveBeenCalledWith(expect.objectContaining({ userId: undefined }));
-        expect(read).not.toHaveBeenCalled();
-        expect(sent.mock.calls).toStrictEqual([["box", message, { userId: undefined }]]);
-      });
-    }
-    for (const fromEmail of [undefined, " \t"]) {
+    const person = id === userId ? userId : undefined;
+    for (const fromEmail of person ? [undefined, " \t"] : [undefined, " \t", own]) {
       it(`uses host routing for ${JSON.stringify(id)} with From ${JSON.stringify(fromEmail)}`, async () => {
         emailConnectorRegistry.register(down);
+        if (fromEmail === own) emailConnectorRegistry.register(other);
         const message = { ...mail, fromEmail };
-        const person = id === userId ? userId : undefined;
         await sendEmailThroughSystem(message, { userId: id });
         expect(resolveConnectorId).toHaveBeenCalledWith(expect.objectContaining({ userId: person }));
         expect(read).not.toHaveBeenCalled();
-        expect(sent.mock.calls).toEqual([["box", message, { userId: person }]]);
+        expect(sent.mock.calls).toStrictEqual([["box", message, { userId: person }]]);
+        expect(saveSentEmailObject).toHaveBeenCalledWith(expect.objectContaining({
+          routing: expect.objectContaining({ userId: person }),
+        }));
       });
     }
   }
