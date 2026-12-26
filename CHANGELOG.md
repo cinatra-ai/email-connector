@@ -38,3 +38,4 @@ project's merged pull request and release-tag history.
 - chore: add cinatra.vendor and displayName connector metadata (#27)
 - chore(deps): declare cinatra.consumes for closure-gate enrollment (#28)
 - The connector declares the start of the names of its tools, `email_`, as `cinatra.mcpPrimitivePrefixes` in its manifest, so the manifest says which tool it provides; no behaviour changes (0.1.5)
+- For a person, send from a named address through its connected owner or refuse. Calls without a person or without a named address keep their previous routing.

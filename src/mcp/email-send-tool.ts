@@ -5,6 +5,9 @@
 
 import { z } from "zod";
 
+export const EMAIL_SEND_DESCRIPTION =
+  "Send one email. For a person, a named sender address selects its connected owner. Otherwise the host chooses the provider.";
+
 /**
  * The tool's input. The recipient, subject and body are OPTIONAL in the
  * schema on purpose: during an agent run the call names only the approved item
@@ -40,17 +43,17 @@ export const emailSendInputSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Optional. The address to send from: the acting person's mailbox or one they may send as. " +
-        "Without it, the person's default mailbox sends. A sender that cannot send from it refuses the call; " +
-        "nothing is sent from another address. On an agent run the host fills it from the publish card's From row.",
+      "Optional. The address to send from. For a person, its connected owner sends, a personal mailbox before a sending service. " +
+        "If no single owner wins, nothing is sent. Without a person, the provider selected by host routing " +
+        "must support custom From addresses. On an agent run the host fills this field from the publish card's From row.",
     ),
-  // Routing overrides. Defined precedence is not mutually-exclusive-enforced
-  // because precedence is a friendlier API than a hard reject: the facade's
-  // resolveConnectorId checks `explicitConnectorId` FIRST, so if BOTH are
-  // passed `connectorId` wins and `senderIdentityId` is ignored. Callers
-  // should pass at most one; passing both is not an error, just redundant.
-  connectorId: z.string().optional(),
-  senderIdentityId: z.string().optional(),
+  // Only a person's named address bypasses the host's sender identity lookup.
+  connectorId: z.string().optional().describe(
+    "Use this provider only. For a person, it must own any named address. Takes precedence over senderIdentityId.",
+  ),
+  senderIdentityId: z.string().optional().describe(
+    "Ask the host to route by this identity unless connectorId is given or a person names a sender address.",
+  ),
 });
 
 export type EmailSendInput = z.infer<typeof emailSendInputSchema>;

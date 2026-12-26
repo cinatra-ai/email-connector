@@ -14,7 +14,8 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { sendEmailThroughSystem } from "../facade";
-import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
+import { nonEmpty } from "../non-empty";
+import { EMAIL_SEND_DESCRIPTION, EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
 // Structural tool-server type — the narrow `registerTool` surface this module
 // uses. Kept STRUCTURAL (not imported from `@cinatra-ai/mcp-server`) so the
 // connector depends only on the SDK; the host's real `McpRuntimeToolServer`,
@@ -43,11 +44,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
     "email_send",
     {
       title: "email_send",
-      description:
-        "Send a single transactional email via the user's primary email connector " +
-        "(or an explicit connectorId / senderIdentityId override). Provider-agnostic " +
-        "wrapper around the @cinatra-ai/email-connector facade — works with Gmail today " +
-        "and any future provider (SMTP, SES, Outlook) the operator registers.",
+      description: EMAIL_SEND_DESCRIPTION,
       inputSchema: emailSendInputSchema,
       ...EMAIL_SEND_OUTWARD,
     },
@@ -61,8 +58,6 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
       const actor = resolveActor ? await resolveActor() : {};
       // Treat ""/whitespace as absent so a blank userId/orgId doesn't run a
       // doomed sender-identity lookup with ownerId="".
-      const nonEmpty = (v: unknown): string | undefined =>
-        typeof v === "string" && v.trim().length > 0 ? v : undefined;
       const userId = nonEmpty(actor?.userId);
       const orgId = nonEmpty(actor?.orgId);
 

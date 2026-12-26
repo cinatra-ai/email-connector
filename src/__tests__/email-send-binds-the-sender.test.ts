@@ -27,9 +27,7 @@ const OWN = ["me@example.com", "alias@example.com"];
 // What reaches the wire: the From and the person whose account sends.
 const transport = vi.fn((_from: string, _userId: string | undefined) => undefined);
 
-// A provider that sends from a named address like Gmail does: the person's own
-// account or one of its send-as addresses; any other address is refused
-// before the transport runs.
+// The mailbox also checks the address before sending.
 function ownMailboxProvider(): EmailConnector {
   return {
     definition: {
@@ -47,11 +45,12 @@ function ownMailboxProvider(): EmailConnector {
       return RECEIPT;
     }),
     findReply: vi.fn(async () => null),
-    getStatus: vi.fn(async () => ({ status: "connected" as const })),
+    getStatus: vi.fn(async () => ({ status: "connected" as const, accountEmail: OWN[0] })),
+    listFromAddresses: vi.fn(async () => [{ email: OWN[1] }]),
   };
 }
 
-// A provider that always sends from its own configured address (like Resend).
+// A provider that always sends from its own configured address.
 function fixedFromProvider(supportsCustomFrom?: false): EmailConnector {
   return {
     definition: {
@@ -63,11 +62,11 @@ function fixedFromProvider(supportsCustomFrom?: false): EmailConnector {
       ...(supportsCustomFrom === false ? { supportsCustomFrom } : {}),
     },
     send: vi.fn(async (_msg: EmailSystemMessage, options?: { userId?: string }) => {
-      transport("noreply@instance.example", options?.userId);
+      transport("noreply@example.com", options?.userId);
       return RECEIPT;
     }),
     findReply: vi.fn(async () => null),
-    getStatus: vi.fn(async () => ({ status: "connected" as const })),
+    getStatus: vi.fn(async () => ({ status: "connected" as const, accountEmail: "noreply@example.com" })),
   };
 }
 
@@ -137,18 +136,18 @@ describe("email_send sends from the approved From or not at all (cinatra#4860)",
     it(`${path}: an address the person has no mailbox for is refused, nothing sent`, async () => {
       useProvider(ownMailboxProvider());
       const handler = handlerOf();
-      await expect(handler({ ...runCall, fromEmail: "ceo@other.example" }, {})).rejects.toThrow(
-        "cannot send as ceo@other.example",
+      await expect(handler({ ...runCall, fromEmail: "ceo@example.com" }, {})).rejects.toThrow(
+        "No email was sent: no mailbox or sending service you can use sends from ceo@example.com.",
       );
       expect(transport).not.toHaveBeenCalled();
     });
 
     for (const declared of [undefined, false] as const) {
-      it(`${path}: a sender that always uses its own address (supportsCustomFrom ${String(declared)}) refuses a named From, nothing sent`, async () => {
+      it(`${path}: a sender that always uses its own address (supportsCustomFrom ${String(declared)}) refuses another address, nothing sent`, async () => {
         useProvider(fixedFromProvider(declared));
         const handler = handlerOf();
         await expect(handler(runCall, {})).rejects.toThrow(
-          "no email was sent: Fixedmail cannot send from alias@example.com",
+          "No email was sent: no mailbox or sending service you can use sends from alias@example.com.",
         );
         expect(transport).not.toHaveBeenCalled();
       });
@@ -159,7 +158,7 @@ describe("email_send sends from the approved From or not at all (cinatra#4860)",
       const handler = handlerOf();
       const { fromEmail: _omitted, artifactId: _a, representationRevisionId: _r, ...chat } = runCall;
       await handler(chat, {});
-      expect(transport.mock.calls).toEqual([["noreply@instance.example", "u-1"]]);
+      expect(transport.mock.calls).toEqual([["noreply@example.com", "u-1"]]);
     });
   }
 });
