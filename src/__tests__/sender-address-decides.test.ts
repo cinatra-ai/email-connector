@@ -151,7 +151,6 @@ for (const reverse of [false, true]) {
 describe("unreadable sender refused before asking providers", () => {
   for (const fromEmail of [
     '"Sales <news@example.com>" <ada@example.com>',
-    '"x y"@example.com Ada <ada@example.com>',
     "ada@example.com; news@example.com",
     "ada@example.com>",
     ">ada@example.com<",

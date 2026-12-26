@@ -5,10 +5,20 @@ export function readAddress(value: string): string | undefined {
   const text = value.trim();
   if (address.test(text)) return text;
 
-  const named = /^((?:[^"<>]|"(?:[^"\\]|\\.)*"(?!@[^\s,;:")>]))*)<([^<>]*)>$/s.exec(text);
-  if (!named || /^.*[^\s,;:"(<]@[^\s,;:")>]/s.test(named[1])) return undefined;
+  const named = /^((?:[^"<>]|"(?:[^"\\]|\\.)*"(?!@[^\s,;:"()<>\[\]]+\.[^\s,;:"()<>\[\]]))*)<([^<>]*)>$/s.exec(text);
+  if (!named) return undefined;
   const from = named[2].trim();
-  return address.test(from) ? from : undefined;
+  if (!address.test(from)) return undefined;
+
+  const wanted = from.toLowerCase();
+  for (const part of named[1].split(/[\s,;:"()<>\[\]]/)) {
+    const word = part.replace(/^'|'$/g, "");
+    const at = word.indexOf("@");
+    if (at <= 0) continue;
+    const dot = word.indexOf(".", at + 2);
+    if (dot !== -1 && dot < word.length - 1 && word.toLowerCase() !== wanted) return undefined;
+  }
+  return from;
 }
 
 type Ownership = "owns" | "off" | "no" | "unknown";
