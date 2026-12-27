@@ -26,7 +26,7 @@ import type {
   EmailSendReceipt,
   EmailSystemMessage,
 } from "./contract";
-import { offeredSender } from "./offered-sender";
+import { offeringMailboxes } from "./offered-sender";
 import { emailConnectorRegistry } from "./registry";
 
 // ---------------------------------------------------------------------------
@@ -249,11 +249,16 @@ export async function sendEmailThroughSystem(
   },
 ): Promise<EmailSendReceipt> {
   const deps = getDeps();
-  const owner =
+  let owner: EmailConnector | null = null;
+  if (
     opts?.userId?.trim() && msg.fromEmail?.trim() &&
     opts.connectorId === undefined && opts.senderIdentityId === undefined
-      ? await offeredSender(emailConnectorRegistry.listAll(), msg.fromEmail, opts.userId)
-      : null;
+  ) {
+    const offering = await offeringMailboxes(
+      () => emailConnectorRegistry.listAllOrThrow(), msg.fromEmail, opts.userId,
+    );
+    if (offering?.length === 1) owner = offering[0];
+  }
   const connectorId =
     owner?.definition.connectorId ??
     (await deps.resolveConnectorId({

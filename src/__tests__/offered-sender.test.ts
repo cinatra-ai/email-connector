@@ -54,6 +54,25 @@ const asToday: Row[] = [
   ["sam@example.com", "refuse", "refuse", "refuse", "refuse"],
 ];
 
+// One connected mailbox, ada, offers the address. What is known of the other
+// one decides whether ada is found or the host decides as before.
+const otherMailbox: [string, (box: Box) => void, "found" | "host"][] = [
+  ["connected, offers another address", () => {}, "found"],
+  ["connected, offers no address", (box) => box.listFromAddresses.mockResolvedValue([]), "found"],
+  ["connected, offers the address too", (box) => box.listFromAddresses.mockResolvedValue([{ email: ada }]), "host"],
+  ["connected, its list throws", (box) => box.listFromAddresses.mockRejectedValue(new Error()), "host"],
+  ["connected, its list is not a list", (box) => box.listFromAddresses.mockResolvedValue({}), "host"],
+  ["connected, its list has an unreadable row", (box) => box.listFromAddresses.mockResolvedValue([{ email: 1 }]), "host"],
+  ["connected, an unreadable row after the address", (box) => box.listFromAddresses.mockResolvedValue([{ email: ada }, {}]), "host"],
+  ["without a list", (box) => { Reflect.deleteProperty(box, "listFromAddresses"); }, "found"],
+  ["not connected", (box) => box.getStatus.mockResolvedValue({ status: "not_connected", accountEmail: "" }), "found"],
+  ["incomplete", (box) => box.getStatus.mockResolvedValue({ status: "incomplete", accountEmail: "" }), "found"],
+  ["its status is missing", (box) => box.getStatus.mockResolvedValue({} as never), "host"],
+  ["its status is not a known one", (box) => box.getStatus.mockResolvedValue({ status: "paused", accountEmail: "" }), "host"],
+  ["its status is empty", (box) => box.getStatus.mockResolvedValue(null as never), "host"],
+  ["its status throws", (box) => box.getStatus.mockImplementation(() => { throw new Error(); }), "host"],
+];
+
 for (const path of ["register", "registerEmailPrimitives"]) {
   describe(path + " email_send", () => {
     function setup(boxes: Box[], userId?: string, hostAnswer: string | null = null) {
@@ -139,24 +158,16 @@ for (const path of ["register", "registerEmailPrimitives"]) {
       });
     }
 
-    for (const first of ["ada", "news"] as const) {
-      it(first + " sends when both offer the address", async () => {
-        const boxes = [mailbox(first, ada), mailbox(first === "ada" ? "news" : "ada", ada)];
-        expect(await check(boxes, ada, first, "person")).toHaveBeenCalledOnce();
-      });
-
-      for (const failure of ["status throws", "list rejects", "not an array", "bad row", "bad row after match"]) {
-        it(first + " stays first when " + failure, async () => {
+    for (const [state, arrange, road] of otherMailbox) {
+      for (const order of ["first", "second"] as const) {
+        it("with another mailbox " + order + ": " + state + ", " + (road === "found" ? "ada sends" : "the host decides"), async () => {
+          const other = mailbox("news");
+          arrange(other);
           const a = mailbox("ada");
-          const n = mailbox("news");
-          if (failure === "status throws") n.getStatus.mockImplementation(() => { throw new Error(); });
-          if (failure === "list rejects") n.listFromAddresses.mockRejectedValue(new Error());
-          if (failure === "not an array") n.listFromAddresses.mockResolvedValue({});
-          if (failure === "bad row") n.listFromAddresses.mockResolvedValue([{ email: 1 }]);
-          if (failure === "bad row after match") a.listFromAddresses.mockResolvedValue([{ email: ada }, {}]);
-          const boxes = first === "ada" ? [a, n] : [n, a];
-          const route = await check(boxes, ada, first === "ada" ? "ada" : "refuse", "person");
-          expect(route).toHaveBeenCalledOnce();
+          const boxes = order === "first" ? [other, a] : [a, other];
+          const outcome = road === "found" || order === "second" ? "ada" : "refuse";
+          const route = await check(boxes, ada, outcome, "person");
+          expect(route).toHaveBeenCalledTimes(road === "found" ? 0 : 1);
         });
       }
     }
@@ -217,12 +228,40 @@ for (const path of ["register", "registerEmailPrimitives"]) {
       expect(route).toHaveBeenCalledWith(expect.objectContaining(identity));
     });
 
-    it("skips a disconnected mailbox", async () => {
-      const a = mailbox("ada");
-      a.getStatus.mockResolvedValue({ status: "not_connected", accountEmail: ada });
-      expect(await check([mailbox("news"), a], ada, "refuse", "person")).toHaveBeenCalledOnce();
-      expect(a.listFromAddresses).not.toHaveBeenCalled();
-    });
+    for (const status of ["not_connected", "incomplete"]) {
+      it("skips the mailbox that has the address when it is " + status, async () => {
+        const a = mailbox("ada");
+        a.getStatus.mockResolvedValue({ status, accountEmail: ada });
+        expect(await check([mailbox("news"), a], ada, "refuse", "person")).toHaveBeenCalledOnce();
+        expect(a.listFromAddresses).not.toHaveBeenCalled();
+      });
+    }
+
+    for (const listed of [true, false]) {
+      it("the other providers can " + (listed ? "be listed: ada sends" : "not be listed: the host decides"), async () => {
+        const news = mailbox("news");
+        const a = mailbox("ada");
+        try {
+          const { send, route } = setup([], "person");
+          registry.register(news as never);
+          registry.register(a as never);
+          if (!listed) registry.setExternalResolver(() => { throw new Error("no list"); });
+          const result = send({ ...message, fromEmail: ada });
+          if (listed) {
+            await result;
+            expect(route).not.toHaveBeenCalled();
+            expect(a.send).toHaveBeenCalledOnce();
+          } else {
+            await expect(result).rejects.toThrow("Cannot send as this address");
+            expect(route).toHaveBeenCalledOnce();
+            expect(a.getStatus).not.toHaveBeenCalled();
+            expect(a.send).not.toHaveBeenCalled();
+          }
+        } finally {
+          registry._clearForTests();
+        }
+      });
+    }
 
     it("keeps spaces in list rows", async () => {
       const a = mailbox("ada");

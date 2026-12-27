@@ -72,8 +72,17 @@ class EmailConnectorRegistryImpl {
   }
 
   listAll(): readonly EmailConnector[] {
+    return this.merge(this.externalProviders());
+  }
+
+  /** The same list, but a failure of the external resolver is thrown, not read as "none". */
+  listAllOrThrow(): readonly EmailConnector[] {
+    return this.merge(this.externalResolver ? this.externalResolver() : []);
+  }
+
+  private merge(external: readonly EmailConnector[]): readonly EmailConnector[] {
     const out = new Map<string, EmailConnector>();
-    for (const c of this.externalProviders()) {
+    for (const c of external) {
       const id = c.definition.connectorId;
       if (!out.has(id)) out.set(id, c);
     }
@@ -95,11 +104,11 @@ class EmailConnectorRegistryImpl {
 
 // Anchor the singleton on globalThis so every Next.js compilation in the
 // same Node process shares the same registry instance. The Symbol.for key
-// is namespaced + versioned — /v2 carries the external-resolver shape (transport-registration cutover)
-// so an old /v1 instance still living in memory during a rolling dev reload
+// is namespaced + versioned — /v3 carries the external-resolver shape (transport-registration cutover)
+// and listAllOrThrow, so an older instance still living in memory during a rolling dev reload
 // can never be read through the new class surface.
 const EMAIL_CONNECTOR_REGISTRY_KEY = Symbol.for(
-  "@cinatra-ai/email-connector:registry/v2",
+  "@cinatra-ai/email-connector:registry/v3",
 );
 type RegistryHolder = { [k: symbol]: EmailConnectorRegistryImpl | undefined };
 const _globalHolder = globalThis as unknown as RegistryHolder;
