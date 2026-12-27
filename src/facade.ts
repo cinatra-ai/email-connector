@@ -6,22 +6,21 @@ import "server-only";
 // The facade is the single chokepoint every outbound email goes through:
 //
 //   caller → sendEmailThroughSystem(msg, opts)
-//     → resolve provider via routing chain
+//     → choose the owner of the sender address or use host routing
 //     → apply dev-mode override (lifted from connector-gmail to here)
 //     → delegate to provider.send(msg, opts)
 //     → return receipt
 //
-// Today the routing chain is simple — explicit `connectorId` OR the first
-// registered connector. The routing API accepts sender identity, user, and org
-// inputs so host code can implement richer policies such as sender-identity
-// object → user primary → org default → first connected. Single-provider
-// deployments can keep resolving to the first registered connector.
+// For a person, a named address selects its owner. Otherwise the host routes
+// the send, with the first registered connector as the fallback.
 //
 // Dev-mode override centralization: the facade owns recipient rewriting so
 // every provider receives the same sanitized message before send. This prevents
 // per-connector drift and keeps provider packages focused on transport.
 // ---------------------------------------------------------------------------
 
+import { chooseSender } from "./choose-sender";
+import { nonEmpty } from "./non-empty";
 import type {
   EmailConnector,
   EmailReplyMatch,
@@ -213,20 +212,9 @@ function getProvider(id: string): EmailConnector {
 // ---------------------------------------------------------------------------
 
 /**
- * Send an email through the registered transport for the resolved
- * connector. Provider-agnostic — caller passes a generic
- * `EmailSystemMessage`; the facade picks the connector via routing chain
- * + applies dev-mode override + delegates.
- *
- * Throws if (a) no email connector is registered, (b) routing chain
- * cannot resolve to a registered provider, (c) the provider's `send`
- * throws (dev-mode-misconfig / network / auth — provider-specific), (d)
- * `requireFromHonoured` is set, the message names a `fromEmail` and the
- * resolved provider does not declare `supportsCustomFrom: true`: such a
- * provider would send from its own address instead. Nothing is sent then.
- * Whether the address is one the acting person may send from is the
- * provider's check (Gmail: the person's connected account or one of its
- * verified send-as addresses); it refuses any other.
+ * For a person, send from the named address through its connected owner or refuse.
+ * Without a person or an address, use host routing and the first registered fallback.
+ * Apply the development override before sending. Provider errors propagate.
  */
 export async function sendEmailThroughSystem(
   msg: EmailSystemMessage,
@@ -245,32 +233,41 @@ export async function sendEmailThroughSystem(
     /**
      * Refuse, with nothing sent, a message whose `fromEmail` the resolved
      * provider cannot honour (`email_send` sets it when a call names a sender).
+     * This matters only without a person because chooseSender decides otherwise.
      */
     requireFromHonoured?: boolean;
   },
 ): Promise<EmailSendReceipt> {
+  const userId = nonEmpty(opts?.userId);
   const deps = getDeps();
-  const connectorId =
-    (await deps.resolveConnectorId({
+  let connector: EmailConnector;
+  if (userId && msg.fromEmail?.trim()) {
+    const sender = await chooseSender(emailConnectorRegistry.listAll(), msg.fromEmail, userId, nonEmpty(opts?.connectorId));
+    connector = sender.connector;
+    msg = { ...msg, fromEmail: sender.fromEmail };
+  } else {
+    const id = (await deps.resolveConnectorId({
       explicitConnectorId: opts?.connectorId,
       senderIdentityId: opts?.senderIdentityId,
-      userId: opts?.userId,
+      userId,
       orgId: opts?.orgId,
     })) ?? firstRegisteredConnectorId();
-  const connector = getProvider(connectorId);
-  if (
-    opts?.requireFromHonoured === true &&
-    typeof msg.fromEmail === "string" &&
-    msg.fromEmail.trim().length > 0 &&
-    connector.definition.supportsCustomFrom !== true
-  ) {
-    throw new Error(
-      `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot send from ` +
-        `${msg.fromEmail}. Connect a mailbox that sends from that address.`,
-    );
+    connector = getProvider(id);
+    if (
+      opts?.requireFromHonoured === true &&
+      typeof msg.fromEmail === "string" &&
+      msg.fromEmail.trim().length > 0 &&
+      connector.definition.supportsCustomFrom !== true
+    ) {
+      throw new Error(
+        `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot send from ` +
+          `${msg.fromEmail}. Connect a mailbox that sends from that address.`,
+      );
+    }
   }
+  const connectorId = connector.definition.connectorId;
   const msgWithOverride = deps.applyDevModeOverride(msg);
-  const receipt = await connector.send(msgWithOverride, { userId: opts?.userId });
+  const receipt = await connector.send(msgWithOverride, { userId });
 
   // Best-effort sent-email object write. The send already succeeded;
   // failure here is logged but never thrown.
@@ -281,7 +278,7 @@ export async function sendEmailThroughSystem(
       routing: {
         connectorId,
         senderIdentityId: opts?.senderIdentityId,
-        userId: opts?.userId,
+        userId,
         orgId: opts?.orgId,
       },
       // Thread correlation through to the host writer (cinatra#1456). Present
@@ -299,8 +296,8 @@ export async function sendEmailThroughSystem(
 }
 
 /**
- * Look for a reply on the given thread for the given recipient. Same
- * routing chain as `sendEmailThroughSystem`.
+ * Look for a reply on the given thread for the given recipient. Use the same
+ * host routing as a send without a named address.
  */
 export async function findReplyThroughSystem(opts: {
   providerThreadId?: string;

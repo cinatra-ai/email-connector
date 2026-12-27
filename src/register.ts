@@ -7,8 +7,8 @@
 //     `@cinatra-ai/host:email-routing` capability the host publishes at boot;
 //   - the provider source merges the registry with the live `email-send`
 //     capability providers via the captured ctx (lazy on every read);
-//   - the routing chain's final fallback (first registered provider) lives in
-//     the facade itself.
+//   - for a person, the facade chooses the owner of a named sender address.
+//     Otherwise it uses host routing, then the first registered provider.
 //
 // It also registers the `email_send` MCP primitive through the host `ctx`
 // ports: `ctx.mcp.registerTool` registers the tool, `ctx.authSession` resolves
@@ -28,7 +28,8 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
-import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
+import { nonEmpty } from "./non-empty";
+import { EMAIL_SEND_DESCRIPTION, EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 import {
   EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
   emailSenderAddressesInputSchema,
@@ -80,9 +81,6 @@ function hostEmailRouting(ctx: Pick<ExtensionHostContext, "capabilities">): Host
   const provider = ctx.capabilities.resolveProviders("@cinatra-ai/host:email-routing")[0];
   return (provider?.impl as HostEmailRoutingService | undefined) ?? null;
 }
-
-const nonEmpty = (v: unknown): string | undefined =>
-  typeof v === "string" && v.trim().length > 0 ? v : undefined;
 
 export function register(ctx: RegisterContext): void {
   // Self-configure the facade. The host routing service is REQUIRED on a
@@ -184,11 +182,7 @@ export function register(ctx: RegisterContext): void {
 
   ctx.mcp.registerTool({
     name: "email_send",
-    description:
-      "Send a single transactional email via the user's primary email connector " +
-      "(or an explicit connectorId / senderIdentityId override). Provider-agnostic " +
-      "wrapper around the email-send capability — works with Gmail today and any " +
-      "future provider (SMTP, SES, Outlook) the operator registers.",
+    description: EMAIL_SEND_DESCRIPTION,
     inputSchema: emailSendInputSchema,
     // Written as a named property, not a spread: the host's authz inventory
     // reads a registration's object literal and refuses a spread in it.
