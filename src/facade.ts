@@ -11,11 +11,9 @@ import "server-only";
 //     → delegate to provider.send(msg, opts)
 //     → return receipt
 //
-// Today the routing chain is simple — explicit `connectorId` OR the first
-// registered connector. The routing API accepts sender identity, user, and org
-// inputs so host code can implement richer policies such as sender-identity
-// object → user primary → org default → first connected. Single-provider
-// deployments can keep resolving to the first registered connector.
+// Without a connector or sender identity, send through the one connected
+// mailbox that offers the person's sender address. Otherwise ask the host,
+// then fall back to the first registered connector.
 //
 // Dev-mode override centralization: the facade owns recipient rewriting so
 // every provider receives the same sanitized message before send. This prevents
@@ -28,6 +26,7 @@ import type {
   EmailSendReceipt,
   EmailSystemMessage,
 } from "./contract";
+import { offeringMailboxes } from "./offered-sender";
 import { emailConnectorRegistry } from "./registry";
 
 // ---------------------------------------------------------------------------
@@ -93,7 +92,7 @@ export interface EmailSystemDeps {
 
   /**
    * Dev-mode override: if dev mode is enabled, rewrite to/cc/bcc to the
-   * override recipient before any provider call. The host reads
+   * override recipient before the provider sends. The host reads
    * `email-system-development` from its connector_config store.
    */
   applyDevModeOverride: (msg: EmailSystemMessage) => EmailSystemMessage;
@@ -250,14 +249,25 @@ export async function sendEmailThroughSystem(
   },
 ): Promise<EmailSendReceipt> {
   const deps = getDeps();
+  let owner: EmailConnector | null = null;
+  if (
+    opts?.userId?.trim() && msg.fromEmail?.trim() &&
+    opts.connectorId === undefined && opts.senderIdentityId === undefined
+  ) {
+    const offering = await offeringMailboxes(
+      () => emailConnectorRegistry.listAllOrThrow(), msg.fromEmail, opts.userId,
+    );
+    if (offering?.length === 1) owner = offering[0];
+  }
   const connectorId =
+    owner?.definition.connectorId ??
     (await deps.resolveConnectorId({
       explicitConnectorId: opts?.connectorId,
       senderIdentityId: opts?.senderIdentityId,
       userId: opts?.userId,
       orgId: opts?.orgId,
     })) ?? firstRegisteredConnectorId();
-  const connector = getProvider(connectorId);
+  const connector = owner ?? getProvider(connectorId);
   if (
     opts?.requireFromHonoured === true &&
     typeof msg.fromEmail === "string" &&
@@ -299,8 +309,7 @@ export async function sendEmailThroughSystem(
 }
 
 /**
- * Look for a reply on the given thread for the given recipient. Same
- * routing chain as `sendEmailThroughSystem`.
+ * Look for a reply using host routing, then the first registered connector.
  */
 export async function findReplyThroughSystem(opts: {
   providerThreadId?: string;
