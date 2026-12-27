@@ -28,7 +28,7 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
-import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
+import { EMAIL_SEND_OUTWARD, emailSendConversation, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 import {
   EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
   emailSenderAddressesInputSchema,
@@ -217,6 +217,7 @@ export function register(ctx: RegisterContext): void {
           replyTo: input.replyTo,
           fromName: input.fromName,
           fromEmail: input.fromEmail,
+          ...emailSendConversation(input),
         },
         emailSendRouting(input, { userId, orgId }),
       );

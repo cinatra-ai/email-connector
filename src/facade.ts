@@ -277,6 +277,12 @@ export async function sendEmailThroughSystem(
      * provider cannot honour (`email_send` sets it when a call names a sender).
      */
     requireFromHonoured?: boolean;
+    /**
+     * Refuse, with nothing sent, a message that answers inside a conversation
+     * when the resolved provider is not a person's mailbox (`email_send` sets
+     * it when a call gives one of the conversation fields).
+     */
+    requireConversationHonoured?: boolean;
   },
 ): Promise<EmailSendResult> {
   const deps = getDeps();
@@ -308,6 +314,12 @@ export async function sendEmailThroughSystem(
     throw new Error(
       `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot send from ` +
         `${msg.fromEmail}. Connect a mailbox that sends from that address.`,
+    );
+  }
+  if (opts?.requireConversationHonoured === true && connector.definition.connectionScope !== "user") {
+    throw new Error(
+      `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot answer inside a ` +
+        "conversation. Send from a mailbox, or leave out providerThreadId, inReplyTo and references.",
     );
   }
   const msgWithOverride = deps.applyDevModeOverride(msg);

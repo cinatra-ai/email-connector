@@ -44,6 +44,18 @@ export const emailSendInputSchema = z.object({
         "Without it, the person's default mailbox sends. A sender that cannot send from it refuses the call; " +
         "nothing is sent from another address. On an agent run the host fills it from the publish card's From row.",
     ),
+  providerThreadId: z
+    .string()
+    .optional()
+    .describe("Optional. To answer inside a conversation: the id of that conversation at the mailbox."),
+  inReplyTo: z
+    .string()
+    .optional()
+    .describe("Optional. To answer inside a conversation: the Message-ID of the email that is answered."),
+  references: z
+    .array(z.string())
+    .optional()
+    .describe("Optional. To answer inside a conversation: the Message-IDs of the earlier emails."),
   // Routing overrides. Defined precedence is not mutually-exclusive-enforced
   // because precedence is a friendlier API than a hard reject: the facade's
   // resolveConnectorId checks `explicitConnectorId` FIRST, so if BOTH are
@@ -95,6 +107,24 @@ export const EMAIL_SEND_OUTWARD = {
 const filled = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
 
 /**
+ * The fields of a call that place the email inside a conversation. A blank text,
+ * an empty list and a blank entry of a list count as not given; a field that is
+ * not given has no key at all.
+ */
+export function emailSendConversation(input: EmailSendInput): {
+  providerThreadId?: string;
+  inReplyTo?: string;
+  references?: string[];
+} {
+  const references = (input.references ?? []).filter(filled);
+  return {
+    ...(filled(input.providerThreadId) ? { providerThreadId: input.providerThreadId } : {}),
+    ...(filled(input.inReplyTo) ? { inReplyTo: input.inReplyTo } : {}),
+    ...(references.length > 0 ? { references } : {}),
+  };
+}
+
+/**
  * The facade's routing options for a call. A call that names a sender
  * (`fromEmail`) also asks the facade to refuse when the resolved sender
  * cannot honour it: an approved From is sent or refused, never replaced by
@@ -109,6 +139,7 @@ export function emailSendRouting(
   userId?: string;
   orgId?: string;
   requireFromHonoured?: true;
+  requireConversationHonoured?: true;
 } {
   return {
     connectorId: input.connectorId,
@@ -116,6 +147,9 @@ export function emailSendRouting(
     userId: actor.userId,
     orgId: actor.orgId,
     ...(filled(input.fromEmail) ? { requireFromHonoured: true as const } : {}),
+    ...(Object.keys(emailSendConversation(input)).length > 0
+      ? { requireConversationHonoured: true as const }
+      : {}),
   };
 }
 

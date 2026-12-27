@@ -19,6 +19,7 @@ Install: this connector is a peer dependency resolved by the Cinatra host applic
 - Once the provider accepts the email, return `sent: true` even if the receipt is missing or saving the record fails
 - Find the reply to an email Cinatra has previously sent on a given thread
 - Check who has answered with `email_replies_check`
+- Answer in a conversation from a mailbox: `providerThreadId`, `inReplyTo`, `references`
 - Expose an `email_send` MCP tool that resolves the trusted actor from the run context, not from tool input
 - On an agent run, send each approved email as approved: the call names the item, and Cinatra fills the recipient, subject and body from the publish card, where each recipient record carries the `artifactId` of its email, and the sender from the card's `senderEmail` row
 - Send from a named sender address only when the acting person's mailbox can send from it; otherwise refuse and send nothing
