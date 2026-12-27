@@ -121,6 +121,6 @@ describe("sendEmailThroughSystem — correlation forwarding (cinatra#1456)", () 
       { to: ["a@b.c"], subject: "s", textBody: "t" },
       { correlation: { campaignId: "camp-1" } },
     );
-    expect(receipt).toEqual(RECEIPT);
+    expect(receipt).toEqual({ sent: true, ...RECEIPT });
   });
 });

@@ -211,6 +211,37 @@ function getProvider(id: string): EmailConnector {
 // Public facade
 // ---------------------------------------------------------------------------
 
+export type EmailSendResult = Omit<EmailSendReceipt, "providerMessageId"> & {
+  sent: true;
+  providerMessageId?: string;
+};
+
+function receiptText(receipt: unknown, key: keyof EmailSendReceipt): string | undefined {
+  if (typeof receipt !== "object" || receipt === null) return undefined;
+  try {
+    const value = (receipt as EmailSendReceipt)[key];
+    return typeof value === "string" && value.trim() ? value : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function errorText(error: unknown): string {
+  try {
+    return String(error instanceof Error ? error.message : error);
+  } catch {
+    return "unknown error";
+  }
+}
+
+function warn(message: string): void {
+  try {
+    console.warn(message);
+  } catch {
+    // A failed log must not undo a successful send.
+  }
+}
+
 /**
  * Send an email through the registered transport for the resolved
  * connector. Provider-agnostic — caller passes a generic
@@ -247,7 +278,7 @@ export async function sendEmailThroughSystem(
      */
     requireFromHonoured?: boolean;
   },
-): Promise<EmailSendReceipt> {
+): Promise<EmailSendResult> {
   const deps = getDeps();
   let owner: EmailConnector | null = null;
   if (
@@ -280,32 +311,45 @@ export async function sendEmailThroughSystem(
     );
   }
   const msgWithOverride = deps.applyDevModeOverride(msg);
-  const receipt = await connector.send(msgWithOverride, { userId: opts?.userId });
+  const { name } = connector.definition;
+  const label = typeof name === "string" && !/[@\r\n]/.test(name) ? name : "Provider";
+  const save = deps.saveSentEmailObject?.bind(deps);
+  const routing = {
+    connectorId,
+    senderIdentityId: opts?.senderIdentityId,
+    userId: opts?.userId,
+    orgId: opts?.orgId,
+  };
+  const correlation = opts?.correlation;
+  const raw = await connector.send(msgWithOverride, { userId: routing.userId });
 
-  // Best-effort sent-email object write. The send already succeeded;
-  // failure here is logged but never thrown.
-  if (deps.saveSentEmailObject) {
-    void deps.saveSentEmailObject({
-      msg: msgWithOverride,
-      receipt,
-      routing: {
-        connectorId,
-        senderIdentityId: opts?.senderIdentityId,
-        userId: opts?.userId,
-        orgId: opts?.orgId,
-      },
-      // Thread correlation through to the host writer (cinatra#1456). Present
-      // only when the caller supplied it (campaign sends); absent for plain
-      // MCP / platform sends.
-      ...(opts?.correlation ? { correlation: opts.correlation } : {}),
-    }).catch((err) => {
-      console.warn(
-        `[email-connector] sent-email object write failed (send succeeded): ${err instanceof Error ? err.message : String(err)}`,
-      );
+  const receipt: Omit<EmailSendResult, "sent"> = {
+    providerId: receiptText(raw, "providerId") ?? connectorId,
+    sentAt: receiptText(raw, "sentAt") ?? new Date().toISOString(),
+  };
+  for (const key of ["providerMessageId", "providerThreadId", "internetMessageId"] as const) {
+    const value = receiptText(raw, key);
+    if (value) receipt[key] = value;
+  }
+  const answer = { sent: true as const, ...receipt };
+
+  const { providerMessageId } = receipt;
+  if (!providerMessageId) {
+    warn(`[email-connector] no record of a sent email: ${label} named no message id (send succeeded)`);
+  } else if (save) {
+    void Promise.resolve().then(() => {
+      return save({
+        msg: msgWithOverride,
+        receipt: { ...receipt, providerMessageId },
+        routing,
+        ...(correlation ? { correlation } : {}),
+      });
+    }).catch((error) => {
+      warn(`[email-connector] sent-email object write failed (send succeeded): ${errorText(error)}`);
     });
   }
 
-  return receipt;
+  return answer;
 }
 
 /**
