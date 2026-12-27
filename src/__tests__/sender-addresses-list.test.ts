@@ -39,6 +39,8 @@ type Registered = {
   handler: (input: unknown) => Promise<unknown>;
 };
 
+const registerProvider = vi.fn();
+
 function registerWith(providers: unknown[], actor: { userId?: string } | null): Registered {
   const tools: Array<Record<string, unknown>> = [];
   const routing = { resolveConnectorId: vi.fn(), applyDevModeOverride: vi.fn() };
@@ -50,7 +52,7 @@ function registerWith(providers: unknown[], actor: { userId?: string } | null): 
           : key === "email-send"
             ? providers.map((impl) => ({ impl }))
             : [],
-      registerProvider: vi.fn(),
+      registerProvider,
     },
     mcp: { registerTool: (registration: Record<string, unknown>) => void tools.push(registration) },
     authSession: { getActor: async () => actor },
@@ -68,6 +70,12 @@ describe("email_sender_addresses_list", () => {
     expect(tool.passthroughStep).toBe("read");
     expect(tool.inputSchema.safeParse({}).success).toBe(true);
     expect(tool.inputSchema.safeParse({ userId: "u2" }).success).toBe(false);
+  });
+
+  it("register(ctx) offers tools only: it registers no capability provider (cinatra#7826)", () => {
+    registerProvider.mockClear();
+    registerWith([], { userId: "u1" });
+    expect(registerProvider).not.toHaveBeenCalled();
   });
 
   it("is registered by register(ctx) only, not by the module road", () => {
