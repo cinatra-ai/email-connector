@@ -44,7 +44,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
     {
       title: "email_send",
       description:
-        "Send a single transactional email via the user's primary email connector " +
+        "Send a single transactional email via the only mailbox offering the sender address, else the default " +
         "(or an explicit connectorId / senderIdentityId override). Provider-agnostic " +
         "wrapper around the @cinatra-ai/email-connector facade — works with Gmail today " +
         "and any future provider (SMTP, SES, Outlook) the operator registers.",
