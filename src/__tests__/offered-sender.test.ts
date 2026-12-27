@@ -263,6 +263,12 @@ for (const path of ["register", "registerEmailPrimitives"]) {
       });
     }
 
+    it("the host decides when the matching mailbox has an unreadable row after the address", async () => {
+      const a = mailbox("ada");
+      a.listFromAddresses.mockResolvedValue([{ email: ada }, {}]);
+      expect(await check([mailbox("news"), a], ada, "refuse", "person")).toHaveBeenCalledOnce();
+    });
+
     it("keeps spaces in list rows", async () => {
       const a = mailbox("ada");
       a.listFromAddresses.mockResolvedValue([{ email: " ada@example.com " }]);
