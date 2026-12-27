@@ -216,10 +216,12 @@ const nobody = (address: string) =>
 type Outcome = Delivery | string;
 
 async function checkSender(
-  providers: readonly Provider[], road: "register" | "module", fromEmail: string, main: Outcome, here: Outcome,
+  providers: readonly Provider[], road: "register" | "module", fromEmail: string, former: Outcome, here: Outcome,
 ) {
   const first = providers[0].impl;
-  async function onMain() {
+  // This model uses the first registered provider. Its simulated mailbox reads the first nonempty
+  // bracket pair and accepts any address outside "account only". It cannot show what a real mailbox delivered.
+  async function formerWay() {
     if (fromEmail.trim() && !first.definition.supportsCustomFrom) {
       throw new Error(first.definition.name + " cannot send from " + fromEmail);
     }
@@ -232,31 +234,31 @@ async function checkSender(
     expect(deliveries).toEqual(typeof expected === "string" ? [] : [expected]);
   }
 
-  await check(onMain(), main);
+  await check(formerWay(), former);
   deliveries.length = senders.length = 0;
   const call = handlers([...providers])[road]({ ...mail, fromEmail });
   try {
     await check(call, here);
   } catch {
-    await check(call, main);
-    expect.fail("as on main");
+    await check(call, former);
+    expect.fail("same as the former way");
   }
   if (typeof here === "string") expect(saveSentEmailObject).not.toHaveBeenCalled();
 }
 
 const ada: Delivery = ["box", own, person];
-describe("sender forms", () => {
+describe("sender forms in the model of the former way and here", () => {
   const a = mailbox("account only");
   const n = provider("news", news, "account only", true);
   const connected = [[a], [n], [a, n], [n, a]] as const;
   const caps: Delivery = ["box", "ADA@EXAMPLE.COM", person];
   const newsletter: Delivery = ["news", news, person];
   const refused = "Wrong account";
-  // Each pair gives main, then here. A missing delivery here means nobody can send.
+  // Each pair gives the former model's result, then ours. A missing delivery here means nobody can send.
   const both = [ada, ada] as const;
   const neither = [refused, undefined] as const;
   const hereOnly = [refused, ada] as const;
-  const mainOnly = [newsletter, undefined] as const;
+  const formerOnly = [newsletter, undefined] as const;
   const switched = [newsletter, ada] as const;
 
   for (const [fromEmail, ...results] of [
@@ -285,7 +287,12 @@ describe("sender forms", () => {
     ['"Ada <ada@example.com>"',                  both,         neither,   both,          hereOnly],
     ["Ada <ada@example.com>, News <news@example.com>", both,   neither,   both,          hereOnly],
     ["Ada <ada@example.com>, news@example.com",  both,         neither,   both,          hereOnly],
-    ['"Sales <news@example.com>" <ada@example.com>', hereOnly, mainOnly,  hereOnly,      switched],
+    ['<"ada smith"@example.com>, <news@example.com>', neither, neither,   neither,       neither],
+    ["<>, <news@example.com>",                   neither,      formerOnly, neither,      formerOnly],
+    ['"Sales <news@example.com>" <"ada smith"@example.com>', neither, formerOnly, neither, formerOnly],
+    ['"Sales <news@example.com>" <"ada smith"@example.com>, <news@example.com>', neither, formerOnly, neither, formerOnly],
+    ['"Sales <news@example.com>" <ada@example.com>', hereOnly, formerOnly, hereOnly,     switched],
+    ['"Sales <news@example.com>" <ada@example.com>, News <news@example.com>', hereOnly, formerOnly, hereOnly, switched],
     ['"Sales <west>" <ada@example.com>',         hereOnly,     neither,   hereOnly,      hereOnly],
     ["ada@example.com, news@example.com",        neither,      neither,   neither,       neither],
     ["ada@example.com news@example.com",         neither,      neither,   neither,       neither],
@@ -294,25 +301,27 @@ describe("sender forms", () => {
     ['"Ada" ada@example.com',                    neither,      neither,   neither,       neither],
     ["Ada",                                      neither,      neither,   neither,       neither],
     ["Ada <>",                                   neither,      neither,   neither,       neither],
+    ["Ada <> <ada@example.com>",                 both,         neither,   both,          hereOnly],
+    ['"Ada <>" <ada@example.com>',               both,         neither,   both,          hereOnly],
     ["Ada <ada@example.com",                     neither,      neither,   neither,       neither],
     ["Sales <west> <ada@example.com>",           neither,      neither,   neither,       neither],
   ] as const) {
     for (const [index, providers] of connected.entries()) {
-      const [main, here] = results[index];
+      const [former, here] = results[index];
       const order = providers.map(p => p.impl.definition.name).join(" then ");
       for (const road of ["register", "module"] as const) {
         it(road + " " + order + " " + JSON.stringify(fromEmail), async () => {
-          await checkSender(providers, road, fromEmail, main, here ?? nobody(fromEmail.trim()));
+          await checkSender(providers, road, fromEmail, former, here ?? nobody(fromEmail.trim()));
         });
       }
     }
   }
 });
 
-describe("sends on main, refused here", () => {
+describe("the model of the former way sends, refused here", () => {
   const unknown = (address: string) =>
     `No email was sent: it is not known whether box can send from ${address}. box could not be read. Check that it is connected, then try again.`;
-  for (const [name, providers, main, refusal] of [
+  for (const [name, providers, former, refusal] of [
     ["mailbox state cannot be read", [mailbox("unreadable")], ada, unknown(own)],
     ["not connected but send works", [mailbox("send only")], ada,
       "No email was sent: ada@example.com belongs to box, which is not connected. Connect it, then try again."],
@@ -325,7 +334,7 @@ describe("sends on main, refused here", () => {
   ] as const) {
     for (const road of ["register", "module"] as const) {
       it(road + " " + name, async () => {
-        await checkSender(providers, road, main[1]!, main, refusal);
+        await checkSender(providers, road, former[1]!, former, refusal);
       });
     }
   }

@@ -4,20 +4,22 @@ import type { EmailConnector } from "./contract";
 export function readAddress(value: string): string | undefined {
   const address = /^[^\s<>,;"@]+@[^\s<>,;"@]+$/;
   const text = value.trim();
-  let start = text.indexOf("<");
-  while (start !== -1 && text[start + 1] === ">") start = text.indexOf("<", start + 2);
+  const start = text.indexOf("<");
   if (start === -1) return address.test(text) ? text : undefined;
   const end = text.indexOf(">", start + 1);
   if (end === -1) return undefined;
 
-  // The parser separates mailboxes from names. With several or none, keep the first bracketed address as before.
+  // Choose before validating so an invalid sender cannot promote a later mailbox.
+  const bracket = text.slice(start, end + 1);
   const first = text.slice(start + 1, end).trim();
-  const mailboxes = addressParser(text, { flatten: true })
-    .map(({ address }) => address ?? "")
-    .filter(mailbox => address.test(mailbox));
-  if (mailboxes.length === 1) return mailboxes[0];
-  if (mailboxes.length > 1) return mailboxes.includes(first) ? first : undefined;
-  return address.test(first) ? first : undefined;
+  const entries = addressParser(text, { flatten: true });
+  const entry = entries.length === 1 ? entries[0] : entries.find(({ name = "", address = "" }) =>
+    address === first || name.includes(bracket) || address.includes(bracket)
+  );
+  const mailbox = entry?.address ?? "";
+  if (address.test(mailbox)) return mailbox;
+  // An unclosed quote can leave the name and bracketed address together.
+  return mailbox.includes(bracket) && address.test(first) ? first : undefined;
 }
 
 type Ownership = "owns" | "off" | "no" | "unknown";
