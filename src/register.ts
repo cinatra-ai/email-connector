@@ -7,7 +7,7 @@
 //     `@cinatra-ai/host:email-routing` capability the host publishes at boot;
 //   - the provider source merges the registry with the live `email-send`
 //     capability providers via the captured ctx (lazy on every read);
-//   - for a person, the facade chooses the owner of a named sender address.
+//   - when a person names one mailbox, the facade chooses its owner.
 //     Otherwise it uses host routing, then the first registered provider.
 //
 // It also registers the `email_send` MCP primitive through the host `ctx`

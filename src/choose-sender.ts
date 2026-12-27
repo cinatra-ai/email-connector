@@ -1,25 +1,12 @@
-import { addressParser } from "postal-mime";
 import type { EmailConnector } from "./contract";
 
+// Only choose an owner when the first bracket pair the mailbox reads holds
+// the sole address, or the address stands alone. Other text keeps host routing.
 export function readAddress(value: string): string | undefined {
-  const address = /^[^\s<>,;"@]+@[^\s<>,;"@]+$/;
   const text = value.trim();
-  const start = text.indexOf("<");
-  if (start === -1) return address.test(text) ? text : undefined;
-  const end = text.indexOf(">", start + 1);
-  if (end === -1) return undefined;
-
-  // Choose before validating so an invalid sender cannot promote a later mailbox.
-  const bracket = text.slice(start, end + 1);
-  const first = text.slice(start + 1, end).trim();
-  const entries = addressParser(text, { flatten: true });
-  const entry = entries.length === 1 ? entries[0] : entries.find(({ name = "", address = "" }) =>
-    address === first || name.includes(bracket) || address.includes(bracket)
-  );
-  const mailbox = entry?.address ?? "";
-  if (address.test(mailbox)) return mailbox;
-  // An unclosed quote can leave the name and bracketed address together.
-  return mailbox.includes(bracket) && address.test(first) ? first : undefined;
+  const bracketed = /^[^<>@]*<([^<>]+)>$/.exec(text);
+  const address = bracketed ? bracketed[1].trim() : text;
+  return /^[^\s<>,;"@]+@[^\s<>,;"@]+$/.test(address) ? address : undefined;
 }
 
 type Ownership = "owns" | "off" | "no" | "unknown";
@@ -57,13 +44,8 @@ export async function chooseSender(
   address: string,
   userId: string,
   connectorId?: string,
-): Promise<{ connector: EmailConnector; fromEmail: string }> {
-  address = address.trim();
-  const fromEmail = readAddress(address);
-  const nobody = `No email was sent: no mailbox or sending service you can use sends from ${address}. ` +
-    "Connect the mailbox of that address, or refresh its sending addresses.";
-  if (!fromEmail) throw new Error(nobody);
-  const wanted = fromEmail.toLowerCase();
+): Promise<EmailConnector> {
+  const wanted = address.toLowerCase();
 
   const candidates = connectorId ? connectors.filter((c) => c.definition.connectorId === connectorId) : connectors;
   if (connectorId && !candidates.length) {
@@ -77,7 +59,7 @@ export async function chooseSender(
   const owners = withAnswer("owns");
   const mailboxes = owners.filter((c) => c.definition.connectionScope === "user");
   const preferred = mailboxes.length ? mailboxes : owners;
-  if (preferred.length === 1) return { connector: preferred[0], fromEmail };
+  if (preferred.length === 1) return preferred[0];
   if (preferred.length > 1) {
     throw new Error(`No email was sent: ${namesOf(preferred)} each send from ${address}. Name one of them.`);
   }
@@ -95,5 +77,8 @@ export async function chooseSender(
     throw new Error(`No email was sent: ${address} belongs to ${namesOf(off)}, ${state}, then try again.`);
   }
   if (connectorId) throw new Error(`No email was sent: ${namesOf(candidates)} cannot send from ${address}.`);
-  throw new Error(nobody);
+  throw new Error(
+    `No email was sent: no mailbox or sending service you can use sends from ${address}. ` +
+    "Connect the mailbox of that address, or refresh its sending addresses.",
+  );
 }

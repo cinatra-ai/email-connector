@@ -12,14 +12,14 @@ Install: this connector is a peer dependency resolved by the Cinatra host applic
 
 ## Capabilities
 
-- With a person and `fromEmail`, use the acting person's connected account or a listed sending address. Prefer a personal mailbox over a sending service. A named connector must own the address
-- Without a person or without `fromEmail`, use host routing by connector ID or sender identity, then the first registered provider
+- When a person's `fromEmail` names one mailbox, use its connected owner. Prefer a personal mailbox over a sending service. A named connector must own the address
+- With other sender text or no person, keep host routing by connector ID or sender identity, then the first registered provider
 - Rewrite every recipient to a single override address in development so tests never reach real inboxes
 - Persist a sent-email record after delivery for audit; failure is logged and never fails the send
 - Find the reply to an email Cinatra has previously sent on a given thread
 - Check who has answered with `email_replies_check`
 - Expose an `email_send` MCP tool that resolves the trusted actor from the run context, not from tool input
 - On an agent run, send each approved email as approved: the call names the item, and Cinatra fills the recipient, subject and body from the publish card, where each recipient record carries the `artifactId` of its email, and the sender from the card's `senderEmail` row
-- For a person, refuse a named address if no provider qualifies or several tie for first place
-- Without a person, `email_send` refuses a named address if the provider lacks custom From support
+- When choosing an owner, refuse if none qualify or several tie for first place
+- On the host route, `email_send` requires custom From support for a nonblank sender
 - Throw a descriptive error when no provider is registered or the system has not been configured

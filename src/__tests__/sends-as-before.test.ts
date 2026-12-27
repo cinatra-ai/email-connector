@@ -12,10 +12,13 @@ const mail = { to: "lee@example.com", subject: "Hello", textBody: "Body" };
 type Delivery = readonly [provider: string, fromEmail: string | undefined, userId: string | undefined];
 const deliveries: Delivery[] = [];
 const senders: string[] = [];
+const attempts: [provider: string, rawFrom: string | undefined][] = [];
+const read = vi.fn();
 const saveSentEmailObject = vi.fn(async (_input: unknown) => undefined);
 
 beforeEach(() => {
-  deliveries.length = senders.length = 0;
+  deliveries.length = senders.length = attempts.length = 0;
+  read.mockClear();
   saveSentEmailObject.mockClear();
 });
 
@@ -31,6 +34,7 @@ function provider(id: string, account: string, state: State, mailbox: boolean) {
         supportsCustomFrom: mailbox,
       },
       async getStatus() {
+        read(id, "status");
         if (state === "unreadable") throw new Error("Cannot read state");
         return {
           status: off || state === "send only" ? "not_connected" : "connected",
@@ -38,11 +42,13 @@ function provider(id: string, account: string, state: State, mailbox: boolean) {
         };
       },
       async listFromAddresses() {
+        read(id, "list");
         if (state === "list fails") throw new Error("Cannot read addresses");
         return [];
       },
       findReply: async () => null,
       async send(message: { fromEmail?: string }, options: { userId?: string }) {
+        attempts.push([id, message.fromEmail]);
         if (mailbox && off) throw new Error("No sender account is connected.");
         if (!mailbox && state === "no key") throw new Error(id + " is not configured (no API key)");
         // Main passes a literal blank through. It names no sender.
@@ -217,13 +223,17 @@ type Outcome = Delivery | string;
 
 async function checkSender(
   providers: readonly Provider[], road: "register" | "module", fromEmail: string, former: Outcome, here: Outcome,
+  expectedFrom?: string,
 ) {
   const first = providers[0].impl;
   // This model uses the first registered provider. Its simulated mailbox reads the first nonempty
   // bracket pair and accepts any address outside "account only". It cannot show what a real mailbox delivered.
   async function formerWay() {
     if (fromEmail.trim() && !first.definition.supportsCustomFrom) {
-      throw new Error(first.definition.name + " cannot send from " + fromEmail);
+      throw new Error(
+        `@cinatra-ai/email-connector: no email was sent: ${first.definition.name} cannot send from ${fromEmail}. ` +
+        "Connect a mailbox that sends from that address.",
+      );
     }
     return first.send({ fromEmail }, { userId: person });
   }
@@ -235,14 +245,10 @@ async function checkSender(
   }
 
   await check(formerWay(), former);
-  deliveries.length = senders.length = 0;
-  const call = handlers([...providers])[road]({ ...mail, fromEmail });
-  try {
-    await check(call, here);
-  } catch {
-    await check(call, former);
-    expect.fail("same as the former way");
-  }
+  deliveries.length = senders.length = attempts.length = 0;
+  await check(handlers([...providers])[road]({ ...mail, fromEmail }), here);
+  const providerId = typeof here === "string" ? first.definition.connectorId : here[0];
+  expect(attempts).toEqual(expectedFrom === undefined ? [] : [[providerId, expectedFrom]]);
   if (typeof here === "string") expect(saveSentEmailObject).not.toHaveBeenCalled();
 }
 
@@ -254,67 +260,103 @@ describe("sender forms in the model of the former way and here", () => {
   const caps: Delivery = ["box", "ADA@EXAMPLE.COM", person];
   const newsletter: Delivery = ["news", news, person];
   const refused = "Wrong account";
-  // Each pair gives the former model's result, then ours. A missing delivery here means nobody can send.
-  const both = [ada, ada] as const;
-  const neither = [refused, undefined] as const;
-  const hereOnly = [refused, ada] as const;
-  const formerOnly = [newsletter, undefined] as const;
-  const switched = [newsletter, ada] as const;
+  for (const road of ["register", "module"] as const) {
+    describe(road + " chooses the owner", () => {
+      for (const [fromEmail, delivery] of [
+        [own, ada],
+        [" ada@example.com ", ada],
+        ["<ada@example.com>", ada],
+        ["Ada <ada@example.com>", ada],
+        ["Ada < ADA@EXAMPLE.COM >", caps],
+        ["Lovelace, Ada <ada@example.com>", ada],
+        ['"Lovelace, Ada" <ada@example.com>', ada],
+        ['"Ada \\"A\\" Lovelace" <ada@example.com>', ada],
+        ['"Ada <ada@example.com>', ada],
+      ] as const) {
+        const address = delivery[1]!;
+        // Mailboxes, former result, result here
+        for (const [providers, former, here] of [
+          [[a], delivery, delivery],
+          [[n], refused, nobody(address)],
+          [[a, n], delivery, delivery],
+          [[n, a], refused, delivery],
+        ] as const) {
+          const order = providers.map(p => p.impl.definition.name).join(" then ");
+          it(order + " " + JSON.stringify(fromEmail), async () => {
+            await checkSender(providers, road, fromEmail, former, here, typeof here === "string" ? undefined : address);
+          });
+        }
+      }
+    });
 
-  for (const [fromEmail, ...results] of [
-    // Sender field                              Ada only      News only  Ada then News  News then Ada
-    [own,                                        both,         neither,   both,          hereOnly],
-    [" ada@example.com ",                        both,         neither,   both,          hereOnly],
-    ["<ada@example.com>",                        both,         neither,   both,          hereOnly],
-    ["Ada <ada@example.com>",                    both,         neither,   both,          hereOnly],
-    ["Ada < ADA@EXAMPLE.COM >",                  [caps, caps], neither,   [caps, caps],  [refused, caps]],
-    ["Lovelace, Ada <ada@example.com>",          both,         neither,   both,          hereOnly],
-    ['"Lovelace, Ada" <ada@example.com>',        both,         neither,   both,          hereOnly],
-    ['"Ada \\"A\\" Lovelace" <ada@example.com>', both,         neither,   both,          hereOnly],
-    ["Sales, @Acme <ada@example.com>",           both,         neither,   both,          hereOnly],
-    ["news@example.com Ada <ada@example.com>",   both,         neither,   both,          hereOnly],
-    ['"news@example.com" <ada@example.com>',     both,         neither,   both,          hereOnly],
-    ["news@example.com, Ada <ada@example.com>",  both,         neither,   both,          hereOnly],
-    ["Acme, news@example.com <ada@example.com>", both,         neither,   both,          hereOnly],
-    ["Acme，news@example.com <ada@example.com>", both,         neither,   both,          hereOnly],
-    ["ada@example.com. <ada@example.com>",       both,         neither,   both,          hereOnly],
-    ["ada@example.com news@example.com <ada@example.com>", both, neither, both,          hereOnly],
-    ['"x y"@example.com Ada <ada@example.com>',  both,         neither,   both,          hereOnly],
-    ["Sales@Acme <ada@example.com>",             both,         neither,   both,          hereOnly],
-    ["Ada <ada@example.com> (work)",             both,         neither,   both,          hereOnly],
-    ["Team: Ada <ada@example.com>;",             both,         neither,   both,          hereOnly],
-    ['"Ada <ada@example.com>',                   both,         neither,   both,          hereOnly],
-    ['"Ada <ada@example.com>"',                  both,         neither,   both,          hereOnly],
-    ["Ada <ada@example.com>, News <news@example.com>", both,   neither,   both,          hereOnly],
-    ["Ada <ada@example.com>, news@example.com",  both,         neither,   both,          hereOnly],
-    ['<"ada smith"@example.com>, <news@example.com>', neither, neither,   neither,       neither],
-    ["<>, <news@example.com>",                   neither,      formerOnly, neither,      formerOnly],
-    ['"Sales <news@example.com>" <"ada smith"@example.com>', neither, formerOnly, neither, formerOnly],
-    ['"Sales <news@example.com>" <"ada smith"@example.com>, <news@example.com>', neither, formerOnly, neither, formerOnly],
-    ['"Sales <news@example.com>" <ada@example.com>', hereOnly, formerOnly, hereOnly,     switched],
-    ['"Sales <news@example.com>" <ada@example.com>, News <news@example.com>', hereOnly, formerOnly, hereOnly, switched],
-    ['"Sales <west>" <ada@example.com>',         hereOnly,     neither,   hereOnly,      hereOnly],
-    ["ada@example.com, news@example.com",        neither,      neither,   neither,       neither],
-    ["ada@example.com news@example.com",         neither,      neither,   neither,       neither],
-    ["ada@example.com; news@example.com",        neither,      neither,   neither,       neither],
-    ["Ada ada@example.com",                      neither,      neither,   neither,       neither],
-    ['"Ada" ada@example.com',                    neither,      neither,   neither,       neither],
-    ["Ada",                                      neither,      neither,   neither,       neither],
-    ["Ada <>",                                   neither,      neither,   neither,       neither],
-    ["Ada <> <ada@example.com>",                 both,         neither,   both,          hereOnly],
-    ['"Ada <>" <ada@example.com>',               both,         neither,   both,          hereOnly],
-    ["Ada <ada@example.com",                     neither,      neither,   neither,       neither],
-    ["Sales <west> <ada@example.com>",           neither,      neither,   neither,       neither],
-  ] as const) {
-    for (const [index, providers] of connected.entries()) {
-      const [former, here] = results[index];
-      const order = providers.map(p => p.impl.definition.name).join(" then ");
-      for (const road of ["register", "module"] as const) {
-        it(road + " " + order + " " + JSON.stringify(fromEmail), async () => {
-          await checkSender(providers, road, fromEmail, former, here ?? nobody(fromEmail.trim()));
+    describe(road + " stays as before", () => {
+      for (const [fromEmail, ...results] of [
+        // Sender text                                                            Ada only  News only   Ada then News  News then Ada
+        ["Sales, @Acme <ada@example.com>",                                        ada,      refused,    ada,           refused],
+        ["news@example.com Ada <ada@example.com>",                                ada,      refused,    ada,           refused],
+        ['"news@example.com" <ada@example.com>',                                  ada,      refused,    ada,           refused],
+        ["news@example.com, Ada <ada@example.com>",                               ada,      refused,    ada,           refused],
+        ["Acme, news@example.com <ada@example.com>",                              ada,      refused,    ada,           refused],
+        ["Acme，news@example.com <ada@example.com>",                               ada,      refused,    ada,           refused],
+        ["ada@example.com. <ada@example.com>",                                    ada,      refused,    ada,           refused],
+        ["ada@example.com news@example.com <ada@example.com>",                    ada,      refused,    ada,           refused],
+        ['"x y"@example.com Ada <ada@example.com>',                               ada,      refused,    ada,           refused],
+        ["Sales@Acme <ada@example.com>",                                          ada,      refused,    ada,           refused],
+        ["Ada <ada@example.com> (work)",                                          ada,      refused,    ada,           refused],
+        ["Team: Ada <ada@example.com>;",                                          ada,      refused,    ada,           refused],
+        ['"Ada <ada@example.com>"',                                               ada,      refused,    ada,           refused],
+        ["Ada <ada@example.com>, News <news@example.com>",                        ada,      refused,    ada,           refused],
+        ["Ada <ada@example.com>, news@example.com",                               ada,      refused,    ada,           refused],
+        ["Ada <> <ada@example.com>",                                              ada,      refused,    ada,           refused],
+        ['"Ada <>" <ada@example.com>',                                            ada,      refused,    ada,           refused],
+        ["Ada <ada@example.com> <news@example.com>",                              ada,      refused,    ada,           refused],
+        ['Ada <ada@example.com>, "Sales <news@example.com>" <news@example.com>',  ada,      refused,    ada,           refused],
+        ["Ada <ada@example.com>,",                                                ada,      refused,    ada,           refused],
+        ["<>, <news@example.com>",                                                refused,  newsletter, refused,       newsletter],
+        ['"Sales <news@example.com>" <"ada smith"@example.com>',                  refused,  newsletter, refused,       newsletter],
+        ['"Sales <news@example.com>" <"ada smith"@example.com>, <news@example.com>', refused, newsletter, refused,       newsletter],
+        ['"Sales <news@example.com>" <ada@example.com>',                          refused,  newsletter, refused,       newsletter],
+        ['"Sales <news@example.com>" <ada@example.com>, News <news@example.com>', refused,  newsletter, refused,       newsletter],
+        ['news@example.com, "Sales <news@example.com>" <ada@example.com>',        refused,  newsletter, refused,       newsletter],
+        ['<"ada smith"@example.com>, <news@example.com>',                         refused,  refused,    refused,       refused],
+        ['"Sales <west>" <ada@example.com>',                                      refused,  refused,    refused,       refused],
+        ["ada@example.com, news@example.com",                                     refused,  refused,    refused,       refused],
+        ["ada@example.com news@example.com",                                      refused,  refused,    refused,       refused],
+        ["ada@example.com; news@example.com",                                     refused,  refused,    refused,       refused],
+        ["Ada ada@example.com",                                                   refused,  refused,    refused,       refused],
+        ['"Ada" ada@example.com',                                                 refused,  refused,    refused,       refused],
+        ["Ada",                                                                   refused,  refused,    refused,       refused],
+        ["Ada <>",                                                                refused,  refused,    refused,       refused],
+        ["Ada <ada@example.com",                                                  refused,  refused,    refused,       refused],
+        ["Sales <west> <ada@example.com>",                                        refused,  refused,    refused,       refused],
+        ["ada@example.com,",                                                      refused,  refused,    refused,       refused],
+        ['"ada smith"@example.com',                                               refused,  refused,    refused,       refused],
+      ] as const) {
+        for (const [index, providers] of connected.entries()) {
+          const order = providers.map(p => p.impl.definition.name).join(" then ");
+          it(order + " " + JSON.stringify(fromEmail), async () => {
+            const result = results[index];
+            await checkSender(providers, road, fromEmail, result, result, fromEmail);
+            expect(read).not.toHaveBeenCalled();
+          });
+        }
+
+        it("service first " + JSON.stringify(fromEmail), async () => {
+          const reason = `@cinatra-ai/email-connector: no email was sent: service cannot send from ${fromEmail}. ` +
+            "Connect a mailbox that sends from that address.";
+          await checkSender([service(), a, n], road, fromEmail, reason, reason);
+          expect(read).not.toHaveBeenCalled();
         });
       }
-    }
+
+      it("routes two mailboxes to the named provider", async () => {
+        const fromEmail = "Ada <ada@example.com>, News <news@example.com>";
+        await handlers([n, a])[road]({ ...mail, fromEmail, connectorId: "box" });
+        expect(deliveries).toEqual([ada]);
+        expect(attempts).toEqual([["box", fromEmail]]);
+        expect(read).not.toHaveBeenCalled();
+      });
+    });
   }
 });
 

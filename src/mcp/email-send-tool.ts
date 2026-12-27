@@ -6,7 +6,7 @@
 import { z } from "zod";
 
 export const EMAIL_SEND_DESCRIPTION =
-  "Send one email. For a person, a named sender address selects its connected owner. Otherwise the host chooses the provider.";
+  "Send one email. When a person names one sender mailbox, its connected owner sends. Otherwise the host routes the message.";
 
 /**
  * The tool's input. The recipient, subject and body are OPTIONAL in the
@@ -43,16 +43,15 @@ export const emailSendInputSchema = z.object({
     .string()
     .optional()
     .describe(
-      "Optional. The address to send from. For a person, its connected owner sends, a personal mailbox before a sending service. " +
-        "If no single owner wins, nothing is sent. Without a person, the provider selected by host routing " +
-        "must support custom From addresses. On an agent run the host fills this field from the publish card's From row.",
+      "Optional. When a person names one mailbox, prefer a personal mailbox over a sending service and refuse if no single owner wins. " +
+        "In all other cases the host routes the message. A nonblank sender then requires custom From support. " +
+        "On an agent run the host fills this field from the publish card's From row.",
     ),
-  // Only a person's named address bypasses the host's sender identity lookup.
   connectorId: z.string().optional().describe(
-    "Use this provider only. For a person, it must own any named address. Takes precedence over senderIdentityId.",
+    "Use this provider only. When a person names one mailbox, this provider must own it. Takes precedence over senderIdentityId.",
   ),
   senderIdentityId: z.string().optional().describe(
-    "Ask the host to route by this identity unless connectorId is given or a person names a sender address.",
+    "Ask the host to route by this identity unless connectorId is given or a person names one sender mailbox.",
   ),
 });
 

@@ -11,7 +11,7 @@ import "server-only";
 //     → delegate to provider.send(msg, opts)
 //     → return receipt
 //
-// For a person, a named address selects its owner. Otherwise the host routes
+// When a person names one mailbox, its owner sends. Otherwise the host routes
 // the send, with the first registered connector as the fallback.
 //
 // Dev-mode override centralization: the facade owns recipient rewriting so
@@ -19,7 +19,7 @@ import "server-only";
 // per-connector drift and keeps provider packages focused on transport.
 // ---------------------------------------------------------------------------
 
-import { chooseSender } from "./choose-sender";
+import { chooseSender, readAddress } from "./choose-sender";
 import { nonEmpty } from "./non-empty";
 import type {
   EmailConnector,
@@ -212,8 +212,8 @@ function getProvider(id: string): EmailConnector {
 // ---------------------------------------------------------------------------
 
 /**
- * For a person, send from the named address through its connected owner or refuse.
- * Without a person or an address, use host routing and the first registered fallback.
+ * When a person names one mailbox, send through its connected owner or refuse.
+ * Otherwise use host routing and fall back to the first registered provider.
  * Apply the development override before sending. Provider errors propagate.
  */
 export async function sendEmailThroughSystem(
@@ -233,18 +233,18 @@ export async function sendEmailThroughSystem(
     /**
      * Refuse, with nothing sent, a message whose `fromEmail` the resolved
      * provider cannot honour (`email_send` sets it when a call names a sender).
-     * This matters only without a person because chooseSender decides otherwise.
+     * This applies whenever we skip owner selection, including the fallback.
      */
     requireFromHonoured?: boolean;
   },
 ): Promise<EmailSendReceipt> {
   const userId = nonEmpty(opts?.userId);
   const deps = getDeps();
+  const fromEmail = userId && msg.fromEmail ? readAddress(msg.fromEmail) : undefined;
   let connector: EmailConnector;
-  if (userId && msg.fromEmail?.trim()) {
-    const sender = await chooseSender(emailConnectorRegistry.listAll(), msg.fromEmail, userId, nonEmpty(opts?.connectorId));
-    connector = sender.connector;
-    msg = { ...msg, fromEmail: sender.fromEmail };
+  if (userId && fromEmail) {
+    connector = await chooseSender(emailConnectorRegistry.listAll(), fromEmail, userId, nonEmpty(opts?.connectorId));
+    msg = { ...msg, fromEmail };
   } else {
     const id = (await deps.resolveConnectorId({
       explicitConnectorId: opts?.connectorId,
@@ -297,7 +297,7 @@ export async function sendEmailThroughSystem(
 
 /**
  * Look for a reply on the given thread for the given recipient. Use the same
- * host routing as a send without a named address.
+ * host routing as a send that does not name one mailbox.
  */
 export async function findReplyThroughSystem(opts: {
   providerThreadId?: string;

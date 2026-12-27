@@ -148,7 +148,7 @@ for (const reverse of [false, true]) {
   });
 }
 
-describe("unreadable sender refused before asking providers", () => {
+describe("unreadable sender keeps host routing", () => {
   for (const fromEmail of [
     "ada@example.com; news@example.com",
     "ada@example.com>",
@@ -161,7 +161,9 @@ describe("unreadable sender refused before asking providers", () => {
   ]) {
     it(fromEmail.slice(0, 60) + (fromEmail.endsWith("<x>") ? "<x>" : ""), async () => {
       emailConnectorRegistry.register(box);
-      await refuses(sendEmailThroughSystem({ ...mail, fromEmail }, { userId }), nobody(fromEmail));
+      await sendEmailThroughSystem({ ...mail, fromEmail }, { userId });
+      expect(resolveConnectorId).toHaveBeenCalledWith(expect.objectContaining({ userId }));
+      expect(sent.mock.calls).toEqual([["box", { ...mail, fromEmail }, { userId }]]);
       expect(read).not.toHaveBeenCalled();
     });
   }
