@@ -73,7 +73,10 @@ class EmailConnectorRegistryImpl {
 
   listAll(): readonly EmailConnector[] {
     const out = new Map<string, EmailConnector>();
-    for (const c of this.externalProviders()) out.set(c.definition.connectorId, c);
+    for (const c of this.externalProviders()) {
+      const id = c.definition.connectorId;
+      if (!out.has(id)) out.set(id, c);
+    }
     // Direct registrations override external ones with the same id.
     for (const [id, c] of this.entries) out.set(id, c);
     return Array.from(out.values());

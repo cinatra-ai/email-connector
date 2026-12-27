@@ -255,14 +255,14 @@ export async function sendEmailThroughSystem(
       ? await offeredSender(emailConnectorRegistry.listAll(), msg.fromEmail, opts.userId)
       : null;
   const connectorId =
-    owner ??
+    owner?.definition.connectorId ??
     (await deps.resolveConnectorId({
       explicitConnectorId: opts?.connectorId,
       senderIdentityId: opts?.senderIdentityId,
       userId: opts?.userId,
       orgId: opts?.orgId,
     })) ?? firstRegisteredConnectorId();
-  const connector = getProvider(connectorId);
+  const connector = owner ?? getProvider(connectorId);
   if (
     opts?.requireFromHonoured === true &&
     typeof msg.fromEmail === "string" &&

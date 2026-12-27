@@ -1,5 +1,8 @@
-// On main only the cases where the second mailbox alone offers the address fail.
+// On main, the plain and padded addresses fail with news before ada.
+// So do the first shared mailbox sending, the mailbox being replaced,
+// and listAll matching get for a shared id without a direct registration.
 import { describe, expect, it, vi } from "vitest";
+import { emailConnectorRegistry as registry } from "../registry";
 import { register } from "../register";
 import { registerEmailPrimitives } from "../mcp/module";
 
@@ -53,8 +56,8 @@ const asToday: Row[] = [
 
 for (const path of ["register", "registerEmailPrimitives"]) {
   describe(path + " email_send", () => {
-    function setup(boxes: Box[], userId?: string) {
-      const route = vi.fn(async () => null);
+    function setup(boxes: Box[], userId?: string, hostAnswer: string | null = null) {
+      const route = vi.fn(async () => hostAnswer);
       const save = vi.fn(async () => {});
       const routing = {
         resolveConnectorId: route,
@@ -90,9 +93,9 @@ for (const path of ["register", "registerEmailPrimitives"]) {
 
     async function check(
       boxes: Box[], fromEmail: string | undefined, outcome: Outcome,
-      userId: string | undefined, overrides = {},
+      userId: string | undefined, overrides = {}, hostAnswer?: string,
     ) {
-      const { send, route, save } = setup(boxes, userId);
+      const { send, route, save } = setup(boxes, userId, hostAnswer);
       const result = send({ ...message, fromEmail, ...overrides });
       if (outcome === "refuse") {
         await expect(result).rejects.toThrow("Cannot send as this address");
@@ -103,10 +106,12 @@ for (const path of ["register", "registerEmailPrimitives"]) {
           routing: expect.objectContaining({ connectorId: outcome }),
         }));
       }
-      const asked = outcome === "refuse" ? boxes[0].definition.connectorId : outcome;
+      const asked = outcome === "refuse"
+        ? boxes[0]
+        : boxes.find((box) => box.definition.connectorId === outcome);
       for (const box of boxes) {
         expect(box.send.mock.calls.map(([msg]) => msg.fromEmail)).toEqual(
-          box.definition.connectorId === asked ? [fromEmail] : [],
+          box === asked ? [fromEmail] : [],
         );
       }
       return route;
@@ -155,6 +160,62 @@ for (const path of ["register", "registerEmailPrimitives"]) {
         });
       }
     }
+
+    it("sends through the first mailbox with a shared id when it offers the address", async () => {
+      const boxes = [mailbox("news"), mailbox("ada"), mailbox("ada", "other@example.com")];
+      expect(await check(boxes, ada, "ada", "person")).not.toHaveBeenCalled();
+    });
+
+    it("falls back to news when only the second mailbox with a shared id offers the address", async () => {
+      const boxes = [mailbox("news"), mailbox("ada", "other@example.com"), mailbox("ada")];
+      expect(await check(boxes, ada, "refuse", "person")).toHaveBeenCalledOnce();
+    });
+
+    for (const direct of [false, true]) {
+      it("listAll and get agree " + (direct ? "with" : "without") + " a direct registration", () => {
+        const news = mailbox("news");
+        const first = mailbox("ada");
+        const winner = direct ? mailbox("ada") : first;
+        try {
+          setup([news, first, mailbox("ada")]);
+          if (direct) registry.register(winner as never);
+          const all = registry.listAll();
+          expect(all).toHaveLength(2);
+          expect(all[0]).toBe(news);
+          expect(all[1]).toBe(winner);
+          expect(registry.get("ada")).toBe(winner);
+        } finally {
+          registry._clearForTests();
+        }
+      });
+    }
+
+    it("sends through the mailbox that offered the address even if it is replaced", async () => {
+      const original = mailbox("ada");
+      const replacement = mailbox("ada");
+      const boxes = [mailbox("news"), original];
+      original.listFromAddresses.mockImplementation(async () => {
+        boxes[1] = replacement;
+        return [{ email: ada }];
+      });
+      const { send } = setup(boxes, "person");
+      await send({ ...message, fromEmail: ada });
+      expect(original.send).toHaveBeenCalledOnce();
+      expect(replacement.send).not.toHaveBeenCalled();
+    });
+
+    it("uses the host's choice for a sender with a display name", async () => {
+      const boxes = [mailbox("news"), mailbox("ada")];
+      const route = await check(boxes, "Ada <ada@example.com>", "ada", "person", {}, "ada");
+      expect(route).toHaveBeenCalledOnce();
+    });
+
+    it("uses the host's choice for a sender identity", async () => {
+      const boxes = [mailbox("news"), mailbox("ada")];
+      const identity = { senderIdentityId: "identity" };
+      const route = await check(boxes, ada, "ada", "person", identity, "ada");
+      expect(route).toHaveBeenCalledWith(expect.objectContaining(identity));
+    });
 
     it("skips a disconnected mailbox", async () => {
       const a = mailbox("ada");

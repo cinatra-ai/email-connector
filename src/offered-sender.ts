@@ -4,7 +4,7 @@ export async function offeredSender(
   providers: readonly EmailConnector[],
   sender: string,
   userId: string,
-): Promise<string | null> {
+): Promise<EmailConnector | null> {
   const address = sender.trim().toLowerCase();
   const results = await Promise.allSettled(providers.map(async (provider) => {
     if (provider.definition.supportsCustomFrom !== true) return null;
@@ -18,9 +18,9 @@ export async function offeredSender(
       if (typeof email !== "string") throw new Error("Invalid sender row");
       if (email.toLowerCase() === address) found = true;
     }
-    return found ? provider.definition.connectorId : null;
+    return found ? provider : null;
   }));
-  let owner: string | null = null;
+  let owner: EmailConnector | null = null;
   for (const result of results) {
     if (result.status === "rejected") return null;
     if (result.value === null) continue;
