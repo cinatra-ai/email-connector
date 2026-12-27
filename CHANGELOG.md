@@ -24,6 +24,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Send through the one connected mailbox offering the person's sender address unless the call names a connector or sender identity.
 - fix(facade): admit the test-delivery send correlation (`submissionId` / `draftId`) on `EmailTransportCorrelation` so it threads type-safely to the sent-email object writer for crash reconciliation (#35)
 - ci: add truthful-attribution-gate (WARN / advisory mode) (#14)
 - ci: adopt the reusable extension->host IoC conformance gate (org-wide rollout) (#15)
@@ -38,3 +39,4 @@ project's merged pull request and release-tag history.
 - chore: add cinatra.vendor and displayName connector metadata (#27)
 - chore(deps): declare cinatra.consumes for closure-gate enrollment (#28)
 - The connector declares the start of the names of its tools, `email_`, as `cinatra.mcpPrimitivePrefixes` in its manifest, so the manifest says which tool it provides; no behaviour changes (0.1.5)
+- After the provider accepts an email, return `sent: true` with readable receipt fields and skip the record if the message ID is missing.
