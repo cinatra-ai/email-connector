@@ -117,7 +117,7 @@ describe.each([
     ["providerThreadId, with the service named", { providerThreadId: "t", connectorId: "fixedmail" }],
   ])("is refused by a sending service for %s, with nothing sent or recorded", async (_what, fields) => {
     current = provider("fixedmail", "Fixedmail", false);
-    await expect(call({ ...MAIL, ...fields })).rejects.toThrow(REFUSAL);
+    expect(await call({ ...MAIL, ...fields })).toEqual({ isError: true, content: [{ type: "text", text: REFUSAL }] });
     expect(sent).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
   });

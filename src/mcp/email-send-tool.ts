@@ -5,6 +5,8 @@
 
 import { z } from "zod";
 
+import { EmailNotSentError } from "../not-sent";
+
 /**
  * The tool's input. The recipient, subject and body are OPTIONAL in the
  * schema on purpose: during an agent run the call names only the approved item
@@ -168,7 +170,7 @@ export function requireEmailSendMessage(input: EmailSendInput): {
   if (!filled(input.subject)) missing.push("subject");
   if (!filled(input.textBody)) missing.push("textBody");
   if (missing.length > 0) {
-    throw new Error(`email_send: no email was sent: the call has no ${missing.join(", ")}.`);
+    throw new EmailNotSentError(`email_send: no email was sent: the call has no ${missing.join(", ")}.`);
   }
   return { to, subject: input.subject as string, textBody: input.textBody as string };
 }

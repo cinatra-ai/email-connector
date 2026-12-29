@@ -147,9 +147,12 @@ describe("email_send sends from the approved From or not at all (cinatra#4860)",
       it(`${path}: a sender that always uses its own address (supportsCustomFrom ${String(declared)}) refuses a named From, nothing sent`, async () => {
         useProvider(fixedFromProvider(declared));
         const handler = handlerOf();
-        await expect(handler(runCall, {})).rejects.toThrow(
-          "no email was sent: Fixedmail cannot send from alias@example.com",
-        );
+        expect(await handler(runCall, {})).toEqual({
+          isError: true,
+          content: [
+            { type: "text", text: expect.stringContaining("no email was sent: Fixedmail cannot send from alias@example.com") },
+          ],
+        });
         expect(transport).not.toHaveBeenCalled();
       });
     }
