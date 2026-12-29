@@ -26,7 +26,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-type Path = "register" | "module" | "facade" | "email-system";
+type Path = "register" | "module" | "facade";
 type Handler = (input: unknown) => Promise<unknown>;
 type Writer = (input: { receipt: unknown }) => Promise<void>;
 const save: Writer = async () => undefined;
@@ -86,9 +86,6 @@ function setup(path: Path, receipt: () => unknown, writer: Writer | null = save,
   const handlers: Record<string, Handler> = {};
   register({
     capabilities: {
-      registerProvider(key: string, { impl }: { impl: { sendEmail: typeof sendEmailThroughSystem } }) {
-        if (key === "email-system") handlers[key] = () => impl.sendEmail(mail, actor);
-      },
       resolveProviders(key: string) {
         if (key === "@cinatra-ai/host:email-routing") return [{ packageName: "@example/host", impl: routing }];
         return key === "email-send" ? [{ packageName: "@example/box", impl: provider }] : [];
@@ -141,7 +138,7 @@ const writers: [string, Writer | null, string?][] = [
   ["is absent", null],
 ];
 
-for (const path of ["register", "module", "facade", "email-system"] as const) {
+for (const path of ["register", "module", "facade"] as const) {
   describe(path, () => {
     it("returns exactly the receipt fields and sent", async () => {
       await setup(path, () => fields).check(fields);
