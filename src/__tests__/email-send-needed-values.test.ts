@@ -75,6 +75,7 @@ const CHAT_TRANSPORT_CALL = [
     fromEmail: undefined,
   },
   { connectorId: "conn-1", senderIdentityId: undefined, userId: "u-1", orgId: "o-1" },
+  { failed: false }, // this send's own note of its provider call
 ];
 
 describe("email_send needs a recipient, a subject and a body, whoever calls (cinatra#4860)", () => {
@@ -106,9 +107,10 @@ describe("email_send needs a recipient, a subject and a body, whoever calls (cin
     });
 
     it(`${path}: a call that names only the item sends nothing and names what is missing`, async () => {
-      await expect(read()({ artifactId: "a-1", representationRevisionId: "r-1" })).rejects.toThrow(
-        "email_send: no email was sent: the call has no to, subject, textBody.",
-      );
+      expect(await read()({ artifactId: "a-1", representationRevisionId: "r-1" })).toEqual({
+        isError: true,
+        content: [{ type: "text", text: "email_send: no email was sent: the call has no to, subject, textBody." }],
+      });
       expect(sendSpy).not.toHaveBeenCalled();
     });
 
@@ -120,7 +122,10 @@ describe("email_send needs a recipient, a subject and a body, whoever calls (cin
       ["to", { to: ["  "], subject: "Hello", textBody: "Body" }],
     ] as const) {
       it(`${path}: a call without ${missing} (${JSON.stringify(call)}) sends nothing`, async () => {
-        await expect(read()(call)).rejects.toThrow(`email_send: no email was sent: the call has no ${missing}.`);
+        expect(await read()(call)).toEqual({
+          isError: true,
+          content: [{ type: "text", text: `email_send: no email was sent: the call has no ${missing}.` }],
+        });
         expect(sendSpy).not.toHaveBeenCalled();
       });
     }
