@@ -17,7 +17,8 @@ import { register } from "../register";
 // approved item as its subject and a `bind`: on an agent run the call names only
 // the item, and the host fills `to` and `subject` from the publish card's list
 // row over `recipients`, `fromEmail` from the card's text row over
-// `senderEmail`, and `textBody` from the item's pinned revision text.
+// `senderEmail`, and `textBody` from the item's pinned revision text. The
+// reference the card does not show comes from the step input `belongsTo`.
 // Both registration paths must carry exactly this declaration.
 const EXPECTED_OUTWARD = {
   subject: { artifactId: "artifactId", representationRevisionId: "representationRevisionId" },
@@ -28,6 +29,7 @@ const EXPECTED_OUTWARD = {
       fromEmail: { input: "senderEmail" },
     },
     revisionText: "textBody",
+    belongsTo: { input: "belongsTo" },
   },
 };
 
@@ -69,7 +71,8 @@ const isPlain = (v: unknown): v is Record<string, unknown> =>
 
 // The rules the host's reader of `outward.bind` applies (cinatra#4860), stated
 // here by value: only `subject` and `bind`; a subject of two non-empty names;
-// a bind of only `fromRow` and `revisionText`; at most 16 bound arguments, each
+// a bind of only `fromRow`, `revisionText` and `belongsTo`, which is exactly
+// `{input}` and always binds the argument of its own name (cinatra#6809); at most 16 bound arguments, each
 // a non-empty name of at most 256 characters, not a subject field, not
 // `__proto__`, `constructor` or `prototype`, and not named twice; each source
 // exactly `{input}` (a text row) or `{input, field, key}` (a list row) of
@@ -86,10 +89,11 @@ function expectReadableBind(outward: unknown): void {
   for (const f of subjectFields) expect(typeof f === "string" && f.length > 0).toBe(true);
   const bind = o.bind as Record<string, unknown>;
   expect(isPlain(bind)).toBe(true);
-  expect(Reflect.ownKeys(bind).every((k) => k === "fromRow" || k === "revisionText")).toBe(true);
+  expect(Reflect.ownKeys(bind).every((k) => k === "fromRow" || k === "revisionText" || k === "belongsTo")).toBe(true);
   const fromRow = bind.fromRow as Record<string, unknown>;
   expect(isPlain(fromRow)).toBe(true);
-  const bound = [...Reflect.ownKeys(fromRow), bind.revisionText];
+  const bound = [...Reflect.ownKeys(fromRow), bind.revisionText, "belongsTo"];
+  expect(bind.belongsTo).toEqual({ input: expect.stringMatching(/^.{1,256}$/) });
   expect(bound.length).toBeLessThanOrEqual(16);
   expect(new Set(bound).size).toBe(bound.length);
   for (const name of bound) {
