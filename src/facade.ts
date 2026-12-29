@@ -26,7 +26,7 @@ import type {
   EmailSendReceipt,
   EmailSystemMessage,
 } from "./contract";
-import { askProvider, EmailNotSentError } from "./not-sent";
+import { askProvider, EmailNotSentError, type ProviderCall } from "./not-sent";
 import { offeringMailboxes } from "./offered-sender";
 import { emailConnectorRegistry } from "./registry";
 
@@ -285,6 +285,8 @@ export async function sendEmailThroughSystem(
      */
     requireConversationHonoured?: boolean;
   },
+  /** Noted when the provider call fails; `email_send` reads it. */
+  providerCall: ProviderCall = { failed: false },
 ): Promise<EmailSendResult> {
   const deps = getDeps();
   let owner: EmailConnector | null = null;
@@ -334,7 +336,7 @@ export async function sendEmailThroughSystem(
     orgId: opts?.orgId,
   };
   const correlation = opts?.correlation;
-  const raw = await askProvider(() => connector.send(msgWithOverride, { userId: routing.userId }));
+  const raw = await askProvider(providerCall, () => connector.send(msgWithOverride, { userId: routing.userId }));
 
   const receipt: Omit<EmailSendResult, "sent"> = {
     providerId: receiptText(raw, "providerId") ?? connectorId,

@@ -82,6 +82,7 @@ describe("email_send static handler — trusted actor resolution", () => {
         fromEmail: undefined,
       },
       { connectorId: undefined, senderIdentityId: undefined, userId: "u-1", orgId: "o-1" },
+      { failed: false }, // this send's own note of its provider call
     ]);
   });
 });

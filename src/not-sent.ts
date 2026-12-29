@@ -24,36 +24,39 @@ const SENTENCES: Record<number, string> = {
 };
 const REFUSED = "No email was sent: the mail provider refused the email.";
 
-// The errors the provider call itself ended with. Only their status is the
-// provider's; an error from another step of the send can carry a status too.
-const fromProvider = new WeakSet<Error>();
+/** The note of ONE send: did its provider call fail? Only then is the status of
+ *  the send's error the provider's; an error from another step can carry one too. */
+export type ProviderCall = { failed: boolean };
 
-/** Runs the provider call. Its error is thrown on unchanged, noted as the provider's. */
-export async function askProvider<T>(call: () => Promise<T>): Promise<T> {
+/** Runs the provider call of a send. Its error is noted and thrown on unchanged. */
+export async function askProvider<T>(note: ProviderCall, call: () => Promise<T>): Promise<T> {
   try {
     return await call();
   } catch (error) {
-    if (error instanceof Error) fromProvider.add(error);
+    note.failed = true;
     throw error;
   }
 }
 
 /** The words for an error that proves that nothing was sent, else null. The
  *  provider's own words are not used: they can hold an address or an id. */
-function notSentWords(error: unknown): string | null {
+function notSentWords(error: unknown, providerCall: ProviderCall): string | null {
   if (error instanceof EmailNotSentError) return error.message;
-  if (!(error instanceof Error) || !fromProvider.has(error)) return null;
+  if (!(error instanceof Error) || !providerCall.failed) return null;
   const { status } = error as { status?: unknown };
   if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 499) return null;
   return UNPROVEN.has(status) ? null : (SENTENCES[status] ?? REFUSED);
 }
 
 /** Runs a send. A failure that proves that nothing was sent is the answer. */
-export async function answerNotSent<T>(send: () => Promise<T>): Promise<T | EmailNotSentAnswer> {
+export async function answerNotSent<T>(
+  send: (providerCall: ProviderCall) => Promise<T>,
+): Promise<T | EmailNotSentAnswer> {
+  const providerCall: ProviderCall = { failed: false };
   try {
-    return await send();
+    return await send(providerCall);
   } catch (error) {
-    const text = notSentWords(error);
+    const text = notSentWords(error, providerCall);
     if (text === null) throw error;
     return { isError: true, content: [{ type: "text", text }] };
   }

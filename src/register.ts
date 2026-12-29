@@ -179,7 +179,7 @@ export function register(ctx: RegisterContext): void {
     // reads a registration's object literal and refuses a spread in it.
     outward: EMAIL_SEND_OUTWARD.outward,
     // A failure that proves that nothing was sent is answered as a tool error.
-    handler: (rawInput) => answerNotSent(async () => {
+    handler: (rawInput) => answerNotSent(async (providerCall) => {
       const input = emailSendInputSchema.parse(rawInput);
       // Refuse a call that lacks a recipient, subject or body before anything
       // else runs, whoever calls (cinatra#4860).
@@ -206,6 +206,7 @@ export function register(ctx: RegisterContext): void {
           ...emailSendConversation(input),
         },
         emailSendRouting(input, { userId, orgId }),
+        providerCall,
       );
     }),
   });

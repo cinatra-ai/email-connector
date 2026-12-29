@@ -75,6 +75,7 @@ const CHAT_TRANSPORT_CALL = [
     fromEmail: undefined,
   },
   { connectorId: "conn-1", senderIdentityId: undefined, userId: "u-1", orgId: "o-1" },
+  { failed: false }, // this send's own note of its provider call
 ];
 
 describe("email_send needs a recipient, a subject and a body, whoever calls (cinatra#4860)", () => {

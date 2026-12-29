@@ -53,7 +53,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
       ...EMAIL_SEND_OUTWARD,
     },
     // A failure that proves that nothing was sent is answered as a tool error.
-    (rawInput) => answerNotSent(async () => {
+    (rawInput) => answerNotSent(async (providerCall) => {
       const input = emailSendInputSchema.parse(rawInput);
       // Refuse a call that lacks a recipient, subject or body before anything
       // else runs, whoever calls (cinatra#4860).
@@ -81,6 +81,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
           ...emailSendConversation(input),
         },
         emailSendRouting(input, { userId, orgId }),
+        providerCall,
       );
 
       return {

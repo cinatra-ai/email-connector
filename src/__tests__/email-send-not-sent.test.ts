@@ -65,10 +65,18 @@ function ctxHandler(): Handler {
 
 const failure = (status: unknown) => Object.assign(new Error("ada@example.com: message 18c2 refused"), { status });
 
+const SENT = { sent: true, providerId: "fakemail", providerMessageId: "m-1", sentAt: "2026-12-01T10:00:00.000Z" };
+
+// The static module builds the whole tool answer; the host wraps the bare
+// receipt of register(ctx) itself.
 describe.each([
-  ["the host-static module", staticHandler],
-  ["register(ctx)", ctxHandler],
-])("email_send says when no email was sent, through %s (cinatra#7117)", (_road, handlerOf) => {
+  [
+    "the host-static module",
+    staticHandler,
+    { content: [{ type: "text", text: expect.any(String) }], structuredContent: SENT },
+  ],
+  ["register(ctx)", ctxHandler, SENT],
+])("email_send says when no email was sent, through %s (cinatra#7117)", (_road, handlerOf, sentAnswer) => {
   const call = (input: Record<string, unknown> = MAIL, connectors = [mailbox]) => {
     const handler = handlerOf();
     emailConnectorRegistry._clearForTests();
@@ -76,7 +84,10 @@ describe.each([
     configureEmailSystem(routing as never);
     return handler(input);
   };
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => {
+    vi.clearAllMocks();
+    routing.resolveConnectorId = async () => null;
+  });
 
   it.each([
     [400, "No email was sent: the mail provider refused the email."],
@@ -109,6 +120,36 @@ describe.each([
     routing.resolveConnectorId = async () => null;
     expect(signedIn).toHaveBeenCalledTimes(2);
     expect(send).not.toHaveBeenCalled();
+  });
+
+  // A provider and a lookup can share one cached error object.
+  it("the same error is a refusal only in the send whose provider gave it", async () => {
+    const error = failure(401);
+    const refusal = {
+      isError: true,
+      content: [{ type: "text", text: "No email was sent: the mail provider did not accept the sign-in. Connect the mailbox again." }],
+    };
+    send.mockRejectedValue(error);
+    expect(await call()).toEqual(refusal);
+    signedIn.mockRejectedValueOnce(error);
+    await expect(call()).rejects.toBe(error);
+    routing.resolveConnectorId = async () => Promise.reject(error);
+    await expect(call()).rejects.toBe(error);
+    routing.resolveConnectorId = async () => null;
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await call()).toEqual(refusal);
+  });
+
+  it("two sends at the same time do not share where an error came from", async () => {
+    const error = failure(401);
+    let failLookup!: (reason: Error) => void;
+    signedIn.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => (failLookup = reject)));
+    const waiting = call();
+    send.mockRejectedValue(error);
+    expect(await call()).toHaveProperty("isError", true);
+    failLookup(error);
+    await expect(waiting).rejects.toBe(error);
+    expect(send).toHaveBeenCalledTimes(1);
   });
 
   it("a thrown value that is no error is thrown unchanged, also with a status", async () => {
@@ -156,10 +197,9 @@ describe.each([
 
   it("a sent email is answered as before", async () => {
     send.mockResolvedValue({ providerId: "fakemail", providerMessageId: "m-1", sentAt: "2026-12-01T10:00:00.000Z" });
-    const receipt = { sent: true, providerId: "fakemail", providerMessageId: "m-1", sentAt: "2026-12-01T10:00:00.000Z" };
-    const answer = (await call()) as { structuredContent?: unknown };
-    expect(answer.structuredContent ?? answer).toEqual(receipt);
-    expect(answer).not.toHaveProperty("isError");
+    const answer = (await call()) as { content?: { text: string }[] };
+    expect(answer).toStrictEqual(sentAnswer);
+    if (answer.content) expect(JSON.parse(answer.content[0].text)).toStrictEqual(SENT);
   });
 });
 
@@ -170,4 +210,6 @@ it("the facade still throws a refusal: only the tool answers it (cinatra#7117)",
   const error = failure(403);
   send.mockRejectedValue(error);
   await expect(sendEmailThroughSystem(MAIL)).rejects.toBe(error);
+  emailConnectorRegistry._clearForTests();
+  await expect(sendEmailThroughSystem(MAIL)).rejects.toThrow("no email connector is registered");
 });
