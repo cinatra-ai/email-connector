@@ -58,6 +58,13 @@ export const emailSendInputSchema = z.object({
     .array(z.string())
     .optional()
     .describe("Optional. To answer inside a conversation: the Message-IDs of the earlier emails."),
+  belongsTo: z
+    .string()
+    .optional()
+    .describe(
+      "Optional. The id of what this email is sent for. It is kept on the record of the sent email only: it " +
+        "changes neither the email nor who gets it. On an agent run the host fills it.",
+    ),
   // Routing overrides. Defined precedence is not mutually-exclusive-enforced
   // because precedence is a friendlier API than a hard reject: the facade's
   // resolveConnectorId checks `explicitConnectorId` FIRST, so if BOTH are
@@ -80,6 +87,9 @@ export type EmailSendInput = z.infer<typeof emailSendInputSchema>;
 //     pinned revision, and `fromEmail` from the card's text row over the
 //     input `senderEmail` (the From the person approved). The run's call then
 //     names only the item; the host refuses any other argument.
+//     `belongsTo` is a reference the card does not show: the host fills it from
+//     the step input `belongsTo` where the step has one (cinatra#6809). It may
+//     go to the sent-email record only, never into the email or its routing.
 //   - The record is the one at the item's position, and its `artifactId`
 //     field (the `key`) must hold the item's artifact id, or the host refuses
 //     the call: each record of `recipients` carries the `artifactId` of its
@@ -102,6 +112,7 @@ export const EMAIL_SEND_OUTWARD = {
         fromEmail: { input: "senderEmail" },
       },
       revisionText: "textBody",
+      belongsTo: { input: "belongsTo" },
     },
   },
 };
@@ -131,6 +142,8 @@ export function emailSendConversation(input: EmailSendInput): {
  * (`fromEmail`) also asks the facade to refuse when the resolved sender
  * cannot honour it: an approved From is sent or refused, never replaced by
  * another mailbox. A call without one gets exactly the options it had before.
+ * What the email belongs to is handed on for the sent-email record, whose field
+ * for it is `campaignId`; a blank reference counts as not given.
  */
 export function emailSendRouting(
   input: EmailSendInput,
@@ -142,6 +155,7 @@ export function emailSendRouting(
   orgId?: string;
   requireFromHonoured?: true;
   requireConversationHonoured?: true;
+  correlation?: { campaignId: string };
 } {
   return {
     connectorId: input.connectorId,
@@ -152,6 +166,7 @@ export function emailSendRouting(
     ...(Object.keys(emailSendConversation(input)).length > 0
       ? { requireConversationHonoured: true as const }
       : {}),
+    ...(filled(input.belongsTo) ? { correlation: { campaignId: input.belongsTo } } : {}),
   };
 }
 
