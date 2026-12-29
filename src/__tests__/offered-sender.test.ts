@@ -287,7 +287,10 @@ for (const path of ["register", "registerEmailPrimitives"]) {
       const a = mailbox("ada");
       Reflect.deleteProperty(a, "listFromAddresses");
       const { send, route } = setup([service, a], "person");
-      await expect(send({ ...message, fromEmail: ada })).rejects.toThrow("no email was sent: service cannot send from");
+      expect(await send({ ...message, fromEmail: ada })).toEqual({
+        isError: true,
+        content: [{ type: "text", text: expect.stringContaining("no email was sent: service cannot send from") }],
+      });
       expect(route).toHaveBeenCalledOnce();
       expect(service.getStatus).not.toHaveBeenCalled();
       expect(service.listFromAddresses).not.toHaveBeenCalled();

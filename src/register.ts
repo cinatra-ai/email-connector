@@ -28,6 +28,7 @@ import type {
 } from "@cinatra-ai/sdk-extensions";
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
+import { answerNotSent } from "./not-sent";
 import { EMAIL_SEND_OUTWARD, emailSendConversation, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 import {
   EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
@@ -177,7 +178,8 @@ export function register(ctx: RegisterContext): void {
     // Written as a named property, not a spread: the host's authz inventory
     // reads a registration's object literal and refuses a spread in it.
     outward: EMAIL_SEND_OUTWARD.outward,
-    handler: async (rawInput) => {
+    // A failure that proves that nothing was sent is answered as a tool error.
+    handler: (rawInput) => answerNotSent(async (providerCall) => {
       const input = emailSendInputSchema.parse(rawInput);
       // Refuse a call that lacks a recipient, subject or body before anything
       // else runs, whoever calls (cinatra#4860).
@@ -204,7 +206,8 @@ export function register(ctx: RegisterContext): void {
           ...emailSendConversation(input),
         },
         emailSendRouting(input, { userId, orgId }),
+        providerCall,
       );
-    },
+    }),
   });
 }

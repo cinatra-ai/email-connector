@@ -14,6 +14,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { sendEmailThroughSystem } from "../facade";
+import { answerNotSent } from "../not-sent";
 import { EMAIL_SEND_OUTWARD, emailSendConversation, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
 // Structural tool-server type — the narrow `registerTool` surface this module
 // uses. Kept STRUCTURAL (not imported from `@cinatra-ai/mcp-server`) so the
@@ -51,7 +52,8 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
       inputSchema: emailSendInputSchema,
       ...EMAIL_SEND_OUTWARD,
     },
-    async (rawInput) => {
+    // A failure that proves that nothing was sent is answered as a tool error.
+    (rawInput) => answerNotSent(async (providerCall) => {
       const input = emailSendInputSchema.parse(rawInput);
       // Refuse a call that lacks a recipient, subject or body before anything
       // else runs, whoever calls (cinatra#4860).
@@ -79,6 +81,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
           ...emailSendConversation(input),
         },
         emailSendRouting(input, { userId, orgId }),
+        providerCall,
       );
 
       return {
@@ -90,7 +93,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
         ],
         structuredContent: receipt as unknown as Record<string, unknown>,
       };
-    },
+    }),
   );
 
 }

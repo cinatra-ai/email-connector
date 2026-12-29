@@ -26,6 +26,7 @@ import type {
   EmailSendReceipt,
   EmailSystemMessage,
 } from "./contract";
+import { askProvider, EmailNotSentError, type ProviderCall } from "./not-sent";
 import { offeringMailboxes } from "./offered-sender";
 import { emailConnectorRegistry } from "./registry";
 
@@ -169,7 +170,7 @@ export function configureEmailSystem(deps: EmailSystemDeps): void {
 function getDeps(): EmailSystemDeps {
   const deps = _readDeps();
   if (!deps) {
-    throw new Error(
+    throw new EmailNotSentError(
       "@cinatra-ai/email-connector: email system not configured. " +
         "Call configureEmailSystem(deps) at boot (typically from " +
         "src/lib/register-email-providers.ts).",
@@ -182,7 +183,7 @@ function getDeps(): EmailSystemDeps {
 function firstRegisteredConnectorId(): string {
   const first = emailConnectorRegistry.listAll()[0];
   if (!first) {
-    throw new Error(
+    throw new EmailNotSentError(
       "@cinatra-ai/email-connector: no email connector is registered. " +
         "A provider extension registers one behind the `email-send` capability " +
         "from its serverEntry (or via registerEmailConnector at boot).",
@@ -198,7 +199,7 @@ function getProvider(id: string): EmailConnector {
       .listAll()
       .map((c) => c.definition.connectorId)
       .join(", ");
-    throw new Error(
+    throw new EmailNotSentError(
       `@cinatra-ai/email-connector: no email connector registered for id "${id}". ` +
         `Registered: [${known || "<none>"}]. ` +
         `Add a registerEmailConnector(...) call in src/lib/register-email-providers.ts.`,
@@ -284,6 +285,8 @@ export async function sendEmailThroughSystem(
      */
     requireConversationHonoured?: boolean;
   },
+  /** Noted when the provider call fails; `email_send` reads it. */
+  providerCall: ProviderCall = { failed: false },
 ): Promise<EmailSendResult> {
   const deps = getDeps();
   let owner: EmailConnector | null = null;
@@ -311,13 +314,13 @@ export async function sendEmailThroughSystem(
     msg.fromEmail.trim().length > 0 &&
     connector.definition.supportsCustomFrom !== true
   ) {
-    throw new Error(
+    throw new EmailNotSentError(
       `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot send from ` +
         `${msg.fromEmail}. Connect a mailbox that sends from that address.`,
     );
   }
   if (opts?.requireConversationHonoured === true && connector.definition.connectionScope !== "user") {
-    throw new Error(
+    throw new EmailNotSentError(
       `@cinatra-ai/email-connector: no email was sent: ${connector.definition.name} cannot answer inside a ` +
         "conversation. Send from a mailbox, or leave out providerThreadId, inReplyTo and references.",
     );
@@ -333,7 +336,7 @@ export async function sendEmailThroughSystem(
     orgId: opts?.orgId,
   };
   const correlation = opts?.correlation;
-  const raw = await connector.send(msgWithOverride, { userId: routing.userId });
+  const raw = await askProvider(providerCall, () => connector.send(msgWithOverride, { userId: routing.userId }));
 
   const receipt: Omit<EmailSendResult, "sent"> = {
     providerId: receiptText(raw, "providerId") ?? connectorId,
