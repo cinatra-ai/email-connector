@@ -24,11 +24,25 @@ const SENTENCES: Record<number, string> = {
 };
 const REFUSED = "No email was sent: the mail provider refused the email.";
 
+// The errors the provider call itself ended with. Only their status is the
+// provider's; an error from another step of the send can carry a status too.
+const fromProvider = new WeakSet<Error>();
+
+/** Runs the provider call. Its error is thrown on unchanged, noted as the provider's. */
+export async function askProvider<T>(call: () => Promise<T>): Promise<T> {
+  try {
+    return await call();
+  } catch (error) {
+    if (error instanceof Error) fromProvider.add(error);
+    throw error;
+  }
+}
+
 /** The words for an error that proves that nothing was sent, else null. The
  *  provider's own words are not used: they can hold an address or an id. */
 function notSentWords(error: unknown): string | null {
   if (error instanceof EmailNotSentError) return error.message;
-  if (!(error instanceof Error)) return null;
+  if (!(error instanceof Error) || !fromProvider.has(error)) return null;
   const { status } = error as { status?: unknown };
   if (typeof status !== "number" || !Number.isInteger(status) || status < 400 || status > 499) return null;
   return UNPROVEN.has(status) ? null : (SENTENCES[status] ?? REFUSED);

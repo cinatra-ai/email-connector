@@ -26,7 +26,7 @@ import type {
   EmailSendReceipt,
   EmailSystemMessage,
 } from "./contract";
-import { EmailNotSentError } from "./not-sent";
+import { askProvider, EmailNotSentError } from "./not-sent";
 import { offeringMailboxes } from "./offered-sender";
 import { emailConnectorRegistry } from "./registry";
 
@@ -334,7 +334,7 @@ export async function sendEmailThroughSystem(
     orgId: opts?.orgId,
   };
   const correlation = opts?.correlation;
-  const raw = await connector.send(msgWithOverride, { userId: routing.userId });
+  const raw = await askProvider(() => connector.send(msgWithOverride, { userId: routing.userId }));
 
   const receipt: Omit<EmailSendResult, "sent"> = {
     providerId: receiptText(raw, "providerId") ?? connectorId,

@@ -16,6 +16,7 @@ import type { EmailConnector, EmailSystemMessage } from "../contract";
 
 const MAIL = { to: ["ada@example.com"], subject: "Hello", textBody: "body" };
 const send = vi.fn();
+const signedIn = vi.fn(async () => {});
 const mailbox = {
   definition: {
     connectorId: "fakemail",
@@ -40,7 +41,7 @@ function staticHandler(): Handler {
         if (name === "email_send") handler = h;
       },
     },
-    async () => ({ userId: "u-1", orgId: "o-1" }),
+    async () => (await signedIn(), { userId: "u-1", orgId: "o-1" }),
   );
   return handler!;
 }
@@ -57,7 +58,7 @@ function ctxHandler(): Handler {
         if (registration.name === "email_send") handler = registration.handler;
       },
     },
-    authSession: { getActor: async () => ({ userId: "u-1", organizationId: "o-1" }) },
+    authSession: { getActor: async () => (await signedIn(), { userId: "u-1", organizationId: "o-1" }) },
   } as never);
   return handler!;
 }
@@ -96,6 +97,18 @@ describe.each([
     const error = failure(status);
     send.mockRejectedValue(error);
     await expect(call()).rejects.toBe(error);
+  });
+
+  // Only the provider's own answer is read as its refusal.
+  it.each([401, 429])("a failure with the status %d from before the provider is asked is thrown unchanged", async (status) => {
+    const error = failure(status);
+    signedIn.mockRejectedValueOnce(error);
+    await expect(call()).rejects.toBe(error);
+    routing.resolveConnectorId = async () => Promise.reject(error);
+    await expect(call()).rejects.toBe(error);
+    routing.resolveConnectorId = async () => null;
+    expect(signedIn).toHaveBeenCalledTimes(2);
+    expect(send).not.toHaveBeenCalled();
   });
 
   it("a thrown value that is no error is thrown unchanged, also with a status", async () => {
