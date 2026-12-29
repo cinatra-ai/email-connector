@@ -24,6 +24,7 @@ project's merged pull request and release-tag history.
 
 ## Unreleased
 
+- Added: `email_send` takes `providerThreadId`, `inReplyTo` and `references`, so that a call can answer inside a conversation from a mailbox. With a sending service such a call is refused and nothing is sent. A call without the three fields is as before.
 - Send through the one connected mailbox offering the person's sender address unless the call names a connector or sender identity.
 - fix(facade): admit the test-delivery send correlation (`submissionId` / `draftId`) on `EmailTransportCorrelation` so it threads type-safely to the sent-email object writer for crash reconciliation (#35)
 - ci: add truthful-attribution-gate (WARN / advisory mode) (#14)

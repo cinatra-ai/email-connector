@@ -14,7 +14,7 @@ import "server-only";
 // ---------------------------------------------------------------------------
 
 import { sendEmailThroughSystem } from "../facade";
-import { EMAIL_SEND_OUTWARD, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
+import { EMAIL_SEND_OUTWARD, emailSendConversation, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./email-send-tool";
 // Structural tool-server type — the narrow `registerTool` surface this module
 // uses. Kept STRUCTURAL (not imported from `@cinatra-ai/mcp-server`) so the
 // connector depends only on the SDK; the host's real `McpRuntimeToolServer`,
@@ -76,6 +76,7 @@ export function registerEmailPrimitives(server: EmailToolServer, resolveActor?: 
           replyTo: input.replyTo,
           fromName: input.fromName,
           fromEmail: input.fromEmail,
+          ...emailSendConversation(input),
         },
         emailSendRouting(input, { userId, orgId }),
       );
