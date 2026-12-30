@@ -12,15 +12,15 @@ Install: this connector is a peer dependency resolved by the Cinatra host applic
 
 ## Capabilities
 
-- Send an email from a Cinatra agent through whichever provider is connected
+- Send an email from an agent through a connected provider
 - Match each send to the right mailbox for the sender using sender-identity, user, or org routing
 - Unless a connector or sender identity is named, use the one connected mailbox offering the person's sender address. Otherwise use host routing, then the first registered provider
-- Rewrite every recipient to a single override address in development so tests never reach real inboxes
+- Rewrite every recipient to one override address in development, never a real inbox
 - Once the provider accepts the email, return `sent: true` even if the receipt is missing or saving the record fails
-- Find the reply to an email Cinatra has previously sent on a given thread
+- Find the reply to an email Cinatra sent on a thread
 - Check who has answered with `email_replies_check`
 - Answer in a conversation from a mailbox
-- Keep on the sent-email record what an email was sent for, when the call names it
+- Keep on the sent-email record what the email was sent for
 - Expose an `email_send` MCP tool that resolves the trusted actor from the run context, not from tool input
 - On an agent run, send each approved email as approved: the call names the item, and Cinatra fills the recipient, subject and body from the publish card, where each recipient record carries the `artifactId` of its email, and the sender from the card's `senderEmail` row
 - Send from a named sender address only when the acting person's mailbox can send from it; otherwise refuse and send nothing
