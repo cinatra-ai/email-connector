@@ -31,11 +31,11 @@ beforeEach(() => {
 /** The registered tools. `allowed` names the packages that the person may use. */
 function tools(
   allowed: string[],
-  { actor = signedIn as object | null, mayUseConnector = undefined as unknown } = {},
+  { actor = signedIn as object | null, mayUseConnector = undefined as unknown, routed = null as string | null } = {},
 ) {
   const asked = vi.fn(async ({ packageName }: { packageName: string }) => ({ allowed: allowed.includes(packageName) }));
   const routing = {
-    resolveConnectorId: async ({ explicitConnectorId }: { explicitConnectorId?: string }) => explicitConnectorId ?? null,
+    resolveConnectorId: async ({ explicitConnectorId }: { explicitConnectorId?: string }) => explicitConnectorId ?? routed,
     applyDevModeOverride: (msg: unknown) => msg,
   };
   const providers: Record<string, unknown[]> = {
@@ -61,6 +61,7 @@ function tools(
 }
 
 const notSent = (text: string) => ({ isError: true, content: [{ type: "text", text: expect.stringContaining(text) }] });
+const notAMember = async () => ({ allowed: false, reason: "not_a_member" });
 const nothingSent = () => {
   expect(first.send).not.toHaveBeenCalled();
   expect(second.send).not.toHaveBeenCalled();
@@ -81,6 +82,12 @@ describe("email_send", () => {
     nothingSent();
   });
 
+  it("refuses a connector that the host's routing names and the person may not use, and no other one sends", async () => {
+    const { email_send } = tools(["@example/second"], { routed: "first" });
+    expect(await email_send(mail)).toEqual(notSent("this person may not use first"));
+    nothingSent();
+  });
+
   it("does not ask a mailbox that the person may not use for its addresses", async () => {
     const { email_send } = tools(["@example/second"]);
     await email_send({ ...mail, fromEmail: "first@example.com" });
@@ -89,7 +96,14 @@ describe("email_send", () => {
   });
 
   it("sends nothing when the person may use no connector", async () => {
-    expect(await tools([]).email_send(mail)).toEqual(notSent("may use none of the installed email connectors"));
+    expect(await tools([]).email_send(mail)).toEqual(notSent("may use none of the email connectors"));
+    nothingSent();
+  });
+
+  it("sends nothing for someone who is not a member of the organization, and says so", async () => {
+    const answer = await tools([], { mayUseConnector: notAMember }).email_send(mail);
+    expect(answer).toEqual(notSent("this person is not a member of the organization"));
+    expect(JSON.stringify(answer)).not.toContain("administrator");
     nothingSent();
   });
 
@@ -125,6 +139,19 @@ describe("the reading tools", () => {
     expect(answer).toContain("second@example.com");
     expect(answer).not.toContain("first@example.com");
     expect(first.listFromAddresses).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["may use no connector", undefined, "may use none of the email connectors"],
+    ["is not a member", notAMember, "is not a member of the organization"],
+  ])("both give the reason to a person who %s", async (_who, mayUseConnector, reason) => {
+    const handlers = tools([], { mayUseConnector });
+    expect(await handlers.email_sender_addresses_list({})).toEqual({
+      items: [], total: 0, reason: expect.stringContaining(reason),
+    });
+    expect(await handlers.email_replies_check({ entries: [reply] })).toMatchObject({
+      items: [{ answer: "cannot_tell", reason: expect.stringContaining(reason) }],
+    });
   });
 
   it("email_replies_check does not read a mailbox that the person may not use", async () => {

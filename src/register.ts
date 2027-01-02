@@ -7,7 +7,7 @@
 //     `@cinatra-ai/host:email-routing` capability the host publishes at boot;
 //   - the provider source merges the registry with the live `email-send`
 //     capability providers via the captured ctx (lazy on every read);
-//   - the routing chain's final fallback (first registered provider) lives in
+//   - the routing chain's final fallback (the first provider the person may use) lives in
 //     the facade itself.
 //
 // It also registers the `email_send` MCP primitive through the host `ctx`
@@ -137,13 +137,14 @@ export function register(ctx: RegisterContext): void {
           "email_sender_addresses_list: the request carries no acting person, so no address is listed.",
         );
       }
-      const usable = await usableConnectors(
+      const { connectors, refusal } = await usableConnectors(
         ctx.capabilities,
         deps.resolveConnectorProviders?.() ?? [],
         { userId, orgId: nonEmpty(actor?.organizationId) },
         "No address is listed",
       );
-      return listEmailSenderAddresses(usable, userId);
+      if (refusal) return { items: [], total: 0, reason: `No address is listed: ${refusal}` };
+      return listEmailSenderAddresses(connectors, userId);
     },
   });
 
@@ -172,13 +173,13 @@ export function register(ctx: RegisterContext): void {
           "email_replies_check: the request carries no acting person, so no mailbox is read.",
         );
       }
-      const usable = await usableConnectors(
+      const { connectors, refusal } = await usableConnectors(
         ctx.capabilities,
         deps.resolveConnectorProviders?.() ?? [],
         { userId, orgId: nonEmpty(actor?.organizationId) },
         "No mailbox was read",
       );
-      return checkEmailReplies(usable, entries, userId);
+      return checkEmailReplies(connectors, entries, userId, refusal && `No mailbox was read: ${refusal}`);
     },
   });
 

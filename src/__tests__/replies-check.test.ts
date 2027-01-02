@@ -225,7 +225,7 @@ describe("email_replies_check: the answers", () => {
 
   it("cannot tell when no provider is installed", async () => {
     expect(await registerWith([]).handler({ entries: [entry("ada@example.org")] })).toMatchObject({
-      items: [{ answer: "cannot_tell", reason: "No email provider is installed that this person may use." }],
+      items: [{ answer: "cannot_tell", reason: "No email provider is installed." }],
     });
   });
 

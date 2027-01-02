@@ -14,7 +14,7 @@ Install: this connector is a peer dependency resolved by the Cinatra host applic
 
 - Send an email from an agent through a connected provider
 - Match each send to the right mailbox for the sender using sender-identity, user, or org routing
-- Unless a connector or sender identity is named, use the one connected mailbox offering the person's sender address. Otherwise use host routing, then the first registered provider
+- Unless a connector or sender identity is named, use the one connected mailbox offering the person's sender address. Otherwise use host routing, then the first one they may use
 - Rewrite every recipient to one override address in development, never a real inbox
 - Once the provider accepts the email, return `sent: true` even if the receipt is missing or saving the record fails
 - Find the reply to an email Cinatra sent on a thread

@@ -21,8 +21,8 @@ export const EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION =
   "email provider that offers them. Read-only. Takes no arguments: the person comes " +
   "from the request context. Returns { items: [{ id, title, detail }], total }; `id` " +
   "and `detail` are the address, `title` is \"Name <address>\" when the address has a " +
-  "name, otherwise the address. An empty list means no connected provider offers an " +
-  "address for this person.";
+  "name, otherwise the address. An empty list means that no connected provider the person may " +
+  "use offers an address. When the person may use none of the providers, `reason` says why.";
 
 export type EmailSenderAddressItem = { id: string; title: string; detail: string };
 export type EmailSenderAddressesResult = { items: EmailSenderAddressItem[]; total: number };

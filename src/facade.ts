@@ -30,6 +30,7 @@ import type {
 import { askProvider, EmailNotSentError, type ProviderCall } from "./not-sent";
 import { offeringMailboxes } from "./offered-sender";
 import { emailConnectorRegistry } from "./registry";
+import type { UsableConnectors } from "./usable-connectors";
 
 // ---------------------------------------------------------------------------
 // Host-side persistence hooks (DI — host injects via configureEmailSystem)
@@ -92,11 +93,11 @@ export interface EmailSystemDeps {
     orgId?: string;
   }) => Promise<string | null>;
 
-  /** The connectors among these that the person may use. Throws without an answer. */
+  /** The connectors among these that the person may use (./usable-connectors.ts). Throws without an answer. */
   usableConnectors: (
     connectors: readonly EmailConnector[],
     person: { userId?: string; orgId?: string },
-  ) => Promise<readonly EmailConnector[]>;
+  ) => Promise<UsableConnectors>;
 
   /**
    * Dev-mode override: if dev mode is enabled, rewrite to/cc/bcc to the
@@ -193,7 +194,7 @@ function firstRegisteredConnectorId(): string {
     throw new EmailNotSentError(
       "@cinatra-ai/email-connector: no email connector is registered. " +
         "A provider extension registers one behind the `email-send` capability " +
-        "from its serverEntry (or via registerEmailConnector at boot).",
+        "from its serverEntry.",
     );
   }
   return first.definition.connectorId;
@@ -209,7 +210,7 @@ function getProvider(id: string): EmailConnector {
     throw new EmailNotSentError(
       `@cinatra-ai/email-connector: no email connector registered for id "${id}". ` +
         `Registered: [${known || "<none>"}]. ` +
-        `Add a registerEmailConnector(...) call in src/lib/register-email-providers.ts.`,
+        `A provider extension registers one behind the \`email-send\` capability from its serverEntry.`,
     );
   }
   return connector;
@@ -298,13 +299,11 @@ export async function sendEmailThroughSystem(
 ): Promise<EmailSendResult> {
   const deps = getDeps();
   const registered = emailConnectorRegistry.listAll();
-  const usable = await deps.usableConnectors(registered, { userId: opts?.userId, orgId: opts?.orgId });
-  if (registered.length > 0 && usable.length === 0) {
-    throw new EmailNotSentError(
-      "@cinatra-ai/email-connector: no email was sent: this person may use none of the installed email " +
-        "connectors. An administrator can give access.",
-    );
-  }
+  const { connectors: usable, refusal } = await deps.usableConnectors(registered, {
+    userId: opts?.userId,
+    orgId: opts?.orgId,
+  });
+  if (refusal) throw new EmailNotSentError(`@cinatra-ai/email-connector: no email was sent: ${refusal}`);
   let owner: EmailConnector | null = null;
   if (
     opts?.userId?.trim() && msg.fromEmail?.trim() &&
