@@ -195,7 +195,7 @@ export async function checkEmailReplies(
   const mailboxes = await Promise.all(personal.map((provider) => readMailbox(provider, userId)));
   const noMailboxReason =
     providers.length === 0
-      ? "No email provider is installed."
+      ? "No email provider is installed that this person may use."
       : `${providers.map((provider) => provider.definition.name).join(", ")} cannot read a person's mail.`;
 
   const items: EmailRepliesCheckItem[] = [];

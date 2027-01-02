@@ -29,6 +29,7 @@ import type {
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
 import { answerNotSent } from "./not-sent";
+import { usableConnectors } from "./usable-connectors";
 import { EMAIL_SEND_OUTWARD, emailSendConversation, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 import {
   EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
@@ -98,6 +99,8 @@ export function register(ctx: RegisterContext): void {
   }
   const deps: EmailSystemDeps = {
     resolveConnectorId: (opts) => routing.resolveConnectorId(opts),
+    usableConnectors: (connectors, person) =>
+      usableConnectors(ctx.capabilities, connectors, person, "No email was sent"),
     applyDevModeOverride: (msg) => routing.applyDevModeOverride<EmailSystemMessage>(msg),
     // Lazy capability-provider source: providers that registered behind the
     // `email-send` capability surface to both registry read paths.
@@ -134,7 +137,13 @@ export function register(ctx: RegisterContext): void {
           "email_sender_addresses_list: the request carries no acting person, so no address is listed.",
         );
       }
-      return listEmailSenderAddresses(deps.resolveConnectorProviders?.() ?? [], userId);
+      const usable = await usableConnectors(
+        ctx.capabilities,
+        deps.resolveConnectorProviders?.() ?? [],
+        { userId, orgId: nonEmpty(actor?.organizationId) },
+        "No address is listed",
+      );
+      return listEmailSenderAddresses(usable, userId);
     },
   });
 
@@ -163,7 +172,13 @@ export function register(ctx: RegisterContext): void {
           "email_replies_check: the request carries no acting person, so no mailbox is read.",
         );
       }
-      return checkEmailReplies(deps.resolveConnectorProviders?.() ?? [], entries, userId);
+      const usable = await usableConnectors(
+        ctx.capabilities,
+        deps.resolveConnectorProviders?.() ?? [],
+        { userId, orgId: nonEmpty(actor?.organizationId) },
+        "No mailbox was read",
+      );
+      return checkEmailReplies(usable, entries, userId);
     },
   });
 

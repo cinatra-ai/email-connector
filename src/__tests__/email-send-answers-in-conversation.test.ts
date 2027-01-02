@@ -9,6 +9,7 @@ import { emailConnectorRegistry } from "../registry";
 import { registerEmailPrimitives } from "../mcp/module";
 import { register } from "../register";
 import type { EmailConnector, EmailSystemMessage } from "../contract";
+import { allUsable } from "./open-access";
 
 // cinatra#7128: `email_send` answers inside a conversation. A mailbox receives
 // the three fields; a sending service cannot, so the call is refused.
@@ -45,7 +46,11 @@ function provider(connectorId: string, name: string, mailbox: boolean): EmailCon
   };
 }
 
-const routing = { resolveConnectorId: async () => null, applyDevModeOverride: (m: EmailSystemMessage) => m };
+const routing = {
+  resolveConnectorId: async () => null,
+  usableConnectors: allUsable,
+  applyDevModeOverride: (m: EmailSystemMessage) => m,
+};
 
 type Handler = (input: unknown) => Promise<unknown>;
 

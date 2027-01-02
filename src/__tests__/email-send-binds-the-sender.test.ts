@@ -9,6 +9,7 @@ import { emailConnectorRegistry } from "../registry";
 import { registerEmailPrimitives } from "../mcp/module";
 import { register } from "../register";
 import type { EmailConnector, EmailSendReceipt, EmailSystemMessage } from "../contract";
+import { allUsable, openAccess } from "./open-access";
 
 // cinatra#4860: the publish card shows the From the person approves, and the
 // host fills `fromEmail` from that row on an agent run. The mail goes out from
@@ -86,12 +87,19 @@ function staticHandler(): Handler {
   return handler!;
 }
 
+let current: EmailConnector;
+
 function ctxHandler(): Handler {
   let handler: Handler | null = null;
   const routing = { resolveConnectorId: async () => null, applyDevModeOverride: (m: EmailSystemMessage) => m };
+  const providers: Record<string, unknown[]> = {
+    "@cinatra-ai/host:email-routing": [{ impl: routing }],
+    "@cinatra-ai/host:connector-access": openAccess,
+    "email-send": [{ packageName: "@example/mailbox", impl: current }],
+  };
   register({
     capabilities: {
-      resolveProviders: (key: string) => (key === "@cinatra-ai/host:email-routing" ? [{ impl: routing }] : []),
+      resolveProviders: (key: string) => providers[key] ?? [],
       registerProvider: vi.fn(),
     },
     mcp: {
@@ -105,9 +113,14 @@ function ctxHandler(): Handler {
 }
 
 function useProvider(connector: EmailConnector): void {
+  current = connector;
   emailConnectorRegistry._clearForTests();
   emailConnectorRegistry.register(connector);
-  configureEmailSystem({ resolveConnectorId: async () => null, applyDevModeOverride: (m) => m });
+  configureEmailSystem({
+    resolveConnectorId: async () => null,
+    usableConnectors: allUsable,
+    applyDevModeOverride: (m) => m,
+  });
 }
 
 // The call an agent run's step sends after the host filled it from the card.
