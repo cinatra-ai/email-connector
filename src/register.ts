@@ -7,7 +7,7 @@
 //     `@cinatra-ai/host:email-routing` capability the host publishes at boot;
 //   - the provider source merges the registry with the live `email-send`
 //     capability providers via the captured ctx (lazy on every read);
-//   - the routing chain's final fallback (first registered provider) lives in
+//   - the routing chain's final fallback (the first provider the person may use) lives in
 //     the facade itself.
 //
 // It also registers the `email_send` MCP primitive through the host `ctx`
@@ -29,6 +29,7 @@ import type {
 import { configureEmailSystem, sendEmailThroughSystem, type EmailSystemDeps } from "./facade";
 import type { EmailConnector, EmailSystemMessage } from "./contract";
 import { answerNotSent } from "./not-sent";
+import { usableConnectors } from "./usable-connectors";
 import { EMAIL_SEND_OUTWARD, emailSendConversation, emailSendInputSchema, emailSendRouting, requireEmailSendMessage } from "./mcp/email-send-tool";
 import {
   EMAIL_SENDER_ADDRESSES_TOOL_DESCRIPTION,
@@ -98,6 +99,8 @@ export function register(ctx: RegisterContext): void {
   }
   const deps: EmailSystemDeps = {
     resolveConnectorId: (opts) => routing.resolveConnectorId(opts),
+    usableConnectors: (connectors, person) =>
+      usableConnectors(ctx.capabilities, connectors, person, "No email was sent"),
     applyDevModeOverride: (msg) => routing.applyDevModeOverride<EmailSystemMessage>(msg),
     // Lazy capability-provider source: providers that registered behind the
     // `email-send` capability surface to both registry read paths.
@@ -134,7 +137,14 @@ export function register(ctx: RegisterContext): void {
           "email_sender_addresses_list: the request carries no acting person, so no address is listed.",
         );
       }
-      return listEmailSenderAddresses(deps.resolveConnectorProviders?.() ?? [], userId);
+      const { connectors, refusal } = await usableConnectors(
+        ctx.capabilities,
+        deps.resolveConnectorProviders?.() ?? [],
+        { userId, orgId: nonEmpty(actor?.organizationId) },
+        "No address is listed",
+      );
+      if (refusal) return { items: [], total: 0, reason: `No address is listed: ${refusal}` };
+      return listEmailSenderAddresses(connectors, userId);
     },
   });
 
@@ -163,7 +173,13 @@ export function register(ctx: RegisterContext): void {
           "email_replies_check: the request carries no acting person, so no mailbox is read.",
         );
       }
-      return checkEmailReplies(deps.resolveConnectorProviders?.() ?? [], entries, userId);
+      const { connectors, refusal } = await usableConnectors(
+        ctx.capabilities,
+        deps.resolveConnectorProviders?.() ?? [],
+        { userId, orgId: nonEmpty(actor?.organizationId) },
+        "No mailbox was read",
+      );
+      return checkEmailReplies(connectors, entries, userId, refusal && `No mailbox was read: ${refusal}`);
     },
   });
 

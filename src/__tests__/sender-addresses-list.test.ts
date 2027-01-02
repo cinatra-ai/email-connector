@@ -11,6 +11,7 @@ vi.mock("../facade", () => ({
 
 import { register } from "../register";
 import { registerEmailPrimitives } from "../mcp/module";
+import { openAccess } from "./open-access";
 
 // cinatra#6461: the sending addresses an agent offers on its form come from
 // this connector's read tool, called by a step of the agent's own flow without
@@ -49,13 +50,15 @@ function registerWith(providers: unknown[], actor: { userId?: string } | null): 
       resolveProviders: (key: string) =>
         key === "@cinatra-ai/host:email-routing"
           ? [{ impl: routing }]
+          : key === "@cinatra-ai/host:connector-access"
+            ? openAccess
           : key === "email-send"
-            ? providers.map((impl) => ({ impl }))
+            ? providers.map((impl, index) => ({ packageName: `provider-${index}`, impl }))
             : [],
       registerProvider,
     },
     mcp: { registerTool: (registration: Record<string, unknown>) => void tools.push(registration) },
-    authSession: { getActor: async () => actor },
+    authSession: { getActor: async () => actor && { ...actor, organizationId: "o1" } },
   };
   register(ctx as never);
   const tool = tools.find((t) => t.name === "email_sender_addresses_list");

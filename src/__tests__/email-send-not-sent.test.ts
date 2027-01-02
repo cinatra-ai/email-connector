@@ -9,6 +9,7 @@ import { emailConnectorRegistry } from "../registry";
 import { registerEmailPrimitives } from "../mcp/module";
 import { register } from "../register";
 import type { EmailConnector, EmailSystemMessage } from "../contract";
+import { allUsable } from "./open-access";
 
 // cinatra#7117: `email_send` answers with a tool error exactly when it is certain
 // that no email was sent. Every other failure is thrown, because the provider may
@@ -29,7 +30,11 @@ const mailbox = {
   findReply: vi.fn(async () => null),
   getStatus: vi.fn(async () => ({ status: "connected" as const })),
 } as unknown as EmailConnector;
-const routing = { resolveConnectorId: async () => null, applyDevModeOverride: (m: EmailSystemMessage) => m };
+const routing = {
+  resolveConnectorId: async () => null,
+  usableConnectors: allUsable,
+  applyDevModeOverride: (m: EmailSystemMessage) => m,
+};
 
 type Handler = (input: unknown) => Promise<unknown>;
 

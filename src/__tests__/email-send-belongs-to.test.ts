@@ -9,6 +9,7 @@ import { emailConnectorRegistry } from "../registry";
 import { registerEmailPrimitives } from "../mcp/module";
 import { register } from "../register";
 import type { EmailConnector, EmailSystemMessage } from "../contract";
+import { allUsable } from "./open-access";
 
 // cinatra#6809: a sent email can be traced to what it was sent for. The reference
 // goes to the sent-email record only: never to the mail provider.
@@ -26,6 +27,7 @@ const mailbox = {
 } as unknown as EmailConnector;
 const routing = {
   resolveConnectorId: chooseMailbox,
+  usableConnectors: allUsable,
   applyDevModeOverride: (m: EmailSystemMessage) => m,
   saveSentEmailObject: save,
 };

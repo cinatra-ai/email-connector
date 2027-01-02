@@ -7,6 +7,7 @@ vi.mock("server-only", () => ({}));
 
 import { register } from "../register";
 import { registerEmailPrimitives } from "../mcp/module";
+import { openAccess } from "./open-access";
 
 // cinatra#6836: `email_replies_check` tells for up to 50 recipients whether
 // each has answered since a given time. The facade is the real one here; only
@@ -95,13 +96,15 @@ function registerWith(
       resolveProviders: (key: string) =>
         key === "@cinatra-ai/host:email-routing"
           ? [{ impl: routing }]
+          : key === "@cinatra-ai/host:connector-access"
+            ? openAccess
           : key === "email-send"
             ? providers.map((impl, index) => ({ packageName: `provider-${index}`, impl }))
             : [],
       registerProvider: vi.fn(),
     },
     mcp: { registerTool: (registration: Record<string, unknown>) => void tools.push(registration) },
-    authSession: { getActor: async () => actor },
+    authSession: { getActor: async () => actor && { ...actor, organizationId: "o1" } },
   };
   register(ctx as never);
   const tool = tools.find((t) => t.name === "email_replies_check");

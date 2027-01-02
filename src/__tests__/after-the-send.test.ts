@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { configureEmailSystem, sendEmailThroughSystem } from "../facade";
 import { registerEmailPrimitives } from "../mcp/module";
 import { register } from "../register";
+import { allUsable, openAccess } from "./open-access";
 
 vi.mock("server-only", () => ({}));
 
 const mail = { to: ["lee@example.com"], subject: "Hello", textBody: "Body" };
 const actor = { userId: "person" };
+const inOrganization = { ...actor, orgId: "org", organizationId: "org" };
 const fields = {
   providerId: "native", providerMessageId: "m", providerThreadId: "t",
   internetMessageId: "<m@example.com>", sentAt: "2001-01-01T00:00:00Z",
@@ -52,6 +54,7 @@ it("reads the connector, writer and correlation before sending", async () => {
   configureEmailSystem({
     resolveConnectorId: async () => { throw new Error("unexpected host lookup"); },
     resolveConnectorProviders: () => [connector as never],
+    usableConnectors: allUsable,
     applyDevModeOverride: (msg) => msg,
     get saveSentEmailObject() { return beforeSend(record); },
   });
@@ -88,10 +91,11 @@ function setup(path: Path, receipt: () => unknown, writer: Writer | null = save,
     capabilities: {
       resolveProviders(key: string) {
         if (key === "@cinatra-ai/host:email-routing") return [{ packageName: "@example/host", impl: routing }];
+        if (key === "@cinatra-ai/host:connector-access") return openAccess;
         return key === "email-send" ? [{ packageName: "@example/box", impl: provider }] : [];
       },
     },
-    authSession: { getActor: async () => actor },
+    authSession: { getActor: async () => inOrganization },
     mcp: {
       registerTool({ name, handler }: { name: string; handler: Handler }) {
         if (name === "email_send") handlers.register = handler;
@@ -102,8 +106,8 @@ function setup(path: Path, receipt: () => unknown, writer: Writer | null = save,
     registerTool(name: string, _config: unknown, handler: Handler) {
       if (name === "email_send") handlers.module = handler;
     },
-  }, async () => actor);
-  handlers.facade = () => sendEmailThroughSystem(mail, actor);
+  }, async () => inOrganization);
+  handlers.facade = () => sendEmailThroughSystem(mail, inOrganization);
 
   async function check(expected: object) {
     const answer = await handlers[path](mail);

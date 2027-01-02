@@ -11,9 +11,10 @@ import "server-only";
 //     → delegate to provider.send(msg, opts)
 //     → return receipt
 //
+// Only a connector that the person may use sends (./usable-connectors.ts).
 // Without a connector or sender identity, send through the one connected
 // mailbox that offers the person's sender address. Otherwise ask the host,
-// then fall back to the first registered connector.
+// then fall back to the first of them.
 //
 // Dev-mode override centralization: the facade owns recipient rewriting so
 // every provider receives the same sanitized message before send. This prevents
@@ -29,6 +30,7 @@ import type {
 import { askProvider, EmailNotSentError, type ProviderCall } from "./not-sent";
 import { offeringMailboxes } from "./offered-sender";
 import { emailConnectorRegistry } from "./registry";
+import type { UsableConnectors } from "./usable-connectors";
 
 // ---------------------------------------------------------------------------
 // Host-side persistence hooks (DI — host injects via configureEmailSystem)
@@ -82,7 +84,7 @@ export interface EmailTransportCorrelation {
 export interface EmailSystemDeps {
   /** Resolve which registered connector to use for this send. Returns null
    *  when no explicit/identity routing step resolves — the facade then falls
-   *  back to the FIRST registered connector (the registry-fallback step lives
+   *  back to the FIRST connector the person may use (the fallback step lives
    *  here, not host-side, so the host names no provider). */
   resolveConnectorId: (opts: {
     explicitConnectorId?: string;
@@ -90,6 +92,12 @@ export interface EmailSystemDeps {
     userId?: string;
     orgId?: string;
   }) => Promise<string | null>;
+
+  /** The connectors among these that the person may use (./usable-connectors.ts). Throws without an answer. */
+  usableConnectors: (
+    connectors: readonly EmailConnector[],
+    person: { userId?: string; orgId?: string },
+  ) => Promise<UsableConnectors>;
 
   /**
    * Dev-mode override: if dev mode is enabled, rewrite to/cc/bcc to the
@@ -186,7 +194,7 @@ function firstRegisteredConnectorId(): string {
     throw new EmailNotSentError(
       "@cinatra-ai/email-connector: no email connector is registered. " +
         "A provider extension registers one behind the `email-send` capability " +
-        "from its serverEntry (or via registerEmailConnector at boot).",
+        "from its serverEntry.",
     );
   }
   return first.definition.connectorId;
@@ -202,7 +210,7 @@ function getProvider(id: string): EmailConnector {
     throw new EmailNotSentError(
       `@cinatra-ai/email-connector: no email connector registered for id "${id}". ` +
         `Registered: [${known || "<none>"}]. ` +
-        `Add a registerEmailConnector(...) call in src/lib/register-email-providers.ts.`,
+        `A provider extension registers one behind the \`email-send\` capability from its serverEntry.`,
     );
   }
   return connector;
@@ -249,8 +257,9 @@ function warn(message: string): void {
  * `EmailSystemMessage`; the facade picks the connector via routing chain
  * + applies dev-mode override + delegates.
  *
- * Throws if (a) no email connector is registered, (b) routing chain
- * cannot resolve to a registered provider, (c) the provider's `send`
+ * Throws if (a) no email connector is registered or the person may use none
+ * of them, (b) routing chain cannot resolve to a registered provider that the
+ * person may use, (c) the provider's `send`
  * throws (dev-mode-misconfig / network / auth — provider-specific), (d)
  * `requireFromHonoured` is set, the message names a `fromEmail` and the
  * resolved provider does not declare `supportsCustomFrom: true`: such a
@@ -289,13 +298,24 @@ export async function sendEmailThroughSystem(
   providerCall: ProviderCall = { failed: false },
 ): Promise<EmailSendResult> {
   const deps = getDeps();
+  const registered = emailConnectorRegistry.listAll();
+  const { connectors: usable, refusal } = await deps.usableConnectors(registered, {
+    userId: opts?.userId,
+    orgId: opts?.orgId,
+  });
+  if (refusal) throw new EmailNotSentError(`@cinatra-ai/email-connector: no email was sent: ${refusal}`);
   let owner: EmailConnector | null = null;
   if (
     opts?.userId?.trim() && msg.fromEmail?.trim() &&
     opts.connectorId === undefined && opts.senderIdentityId === undefined
   ) {
     const offering = await offeringMailboxes(
-      () => emailConnectorRegistry.listAllOrThrow(), msg.fromEmail, opts.userId,
+      () => {
+        emailConnectorRegistry.listAllOrThrow();
+        return usable;
+      },
+      msg.fromEmail,
+      opts.userId,
     );
     if (offering?.length === 1) owner = offering[0];
   }
@@ -306,8 +326,14 @@ export async function sendEmailThroughSystem(
       senderIdentityId: opts?.senderIdentityId,
       userId: opts?.userId,
       orgId: opts?.orgId,
-    })) ?? firstRegisteredConnectorId();
-  const connector = owner ?? getProvider(connectorId);
+    })) ?? usable[0]?.definition.connectorId ?? firstRegisteredConnectorId();
+  const connector = owner ?? usable.find(({ definition }) => definition.connectorId === connectorId);
+  if (!connector) {
+    throw new EmailNotSentError(
+      `@cinatra-ai/email-connector: no email was sent: this person may not use ` +
+        `${getProvider(connectorId).definition.name}. An administrator can give access.`,
+    );
+  }
   if (
     opts?.requireFromHonoured === true &&
     typeof msg.fromEmail === "string" &&

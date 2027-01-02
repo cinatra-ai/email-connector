@@ -10,6 +10,7 @@ import {
 } from "../facade";
 import { emailConnectorRegistry } from "../registry";
 import type { EmailConnector, EmailSendReceipt } from "../contract";
+import { allUsable } from "./open-access";
 
 const RECEIPT: EmailSendReceipt = {
   providerId: "fakemail",
@@ -39,6 +40,7 @@ const saveCalls: Array<Record<string, unknown>> = [];
 function baseDeps(): EmailSystemDeps {
   return {
     resolveConnectorId: async () => "fakemail",
+    usableConnectors: allUsable,
     applyDevModeOverride: (msg) => msg,
     saveSentEmailObject: async (input) => {
       saveCalls.push(input as unknown as Record<string, unknown>);
@@ -114,6 +116,7 @@ describe("sendEmailThroughSystem — correlation forwarding (cinatra#1456)", () 
   it("still returns the receipt when no writer is wired (older host)", async () => {
     configureEmailSystem({
       resolveConnectorId: async () => "fakemail",
+      usableConnectors: allUsable,
       applyDevModeOverride: (msg) => msg,
       // saveSentEmailObject absent.
     });

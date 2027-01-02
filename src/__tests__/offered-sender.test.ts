@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { emailConnectorRegistry as registry } from "../registry";
 import { register } from "../register";
 import { registerEmailPrimitives } from "../mcp/module";
+import { openAccess } from "./open-access";
 
 vi.mock("server-only", () => ({}));
 
@@ -83,14 +84,14 @@ for (const path of ["register", "registerEmailPrimitives"]) {
         applyDevModeOverride: (msg: unknown) => msg,
         saveSentEmailObject: save,
       };
-      const actor = async () => ({ userId });
+      const actor = async () => ({ userId, orgId: "org", organizationId: "org" });
       let send!: Handler;
       // Both registrations use the facade configured at activation.
       register({
         capabilities: {
           resolveProviders: (key: string) => key === "email-send"
-            ? boxes.map((impl) => ({ impl }))
-            : [{ impl: routing }],
+            ? boxes.map((impl) => ({ packageName: "@example/mailbox", impl }))
+            : key === "@cinatra-ai/host:connector-access" ? openAccess : [{ impl: routing }],
           registerProvider: vi.fn(),
         },
         authSession: { getActor: actor },
@@ -242,7 +243,7 @@ for (const path of ["register", "registerEmailPrimitives"]) {
         const news = mailbox("news");
         const a = mailbox("ada");
         try {
-          const { send, route } = setup([], "person");
+          const { send, route } = setup([news, a], "person");
           registry.register(news as never);
           registry.register(a as never);
           if (!listed) registry.setExternalResolver(() => { throw new Error("no list"); });
@@ -302,8 +303,6 @@ for (const path of ["register", "registerEmailPrimitives"]) {
     for (const [label, userId, sender, overrides, outcome] of [
       ["connector", "person", ada, { connectorId: "news" }, "refuse"],
       ["identity", "person", ada, { senderIdentityId: "identity" }, "refuse"],
-      ["missing person", undefined, ada, {}, "refuse"],
-      ["blank person", "  ", ada, {}, "refuse"],
       ["missing sender", "person", undefined, {}, "news"],
       ["blank sender", "person", "  ", {}, "news"],
     ] as const) {

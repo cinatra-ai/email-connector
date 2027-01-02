@@ -190,12 +190,13 @@ export async function checkEmailReplies(
   providers: readonly EmailConnector[],
   entries: readonly EmailRepliesCheckEntry[],
   userId: string,
+  noProviderReason = "No email provider is installed.",
 ): Promise<EmailRepliesCheckResult> {
   const personal = providers.filter((provider) => provider.definition.connectionScope === "user");
   const mailboxes = await Promise.all(personal.map((provider) => readMailbox(provider, userId)));
   const noMailboxReason =
     providers.length === 0
-      ? "No email provider is installed."
+      ? noProviderReason
       : `${providers.map((provider) => provider.definition.name).join(", ")} cannot read a person's mail.`;
 
   const items: EmailRepliesCheckItem[] = [];
